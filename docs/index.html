@@ -83,6 +83,10 @@ header { padding: 8px 14px; border-bottom: 1px solid var(--line); background: va
 .prog { display: flex; align-items: center; gap: 10px; margin-top: 4px; font-size: 11px; color: var(--num); }
 .pbar { flex: 1; height: 24px; display: flex; align-items: center; }
 .pbar .tr { width: 100%; height: 4px; border-radius: 2px; background: var(--line2); overflow: hidden; }
+.left { font-size: 11px; color: var(--dim); text-align: center; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.left b { color: var(--cool); font-weight: 700; }
+.total { padding: 8px 14px; font-size: 12px; color: var(--dim); border-bottom: 1px solid var(--line); }
+.total b { color: var(--num); font-weight: 700; }
 .pbar .fl { height: 100%; width: 0; background: var(--cool); }
 .mb { width: 36px; height: 32px; border: 0; background: none; color: var(--dim); display: grid; place-items: center; position: relative; flex: none; border-radius: 8px; }
 .mb svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -145,6 +149,7 @@ header { padding: 8px 14px; border-bottom: 1px solid var(--line); background: va
       </div>
     </div>
     <div class="prog"><button class="mb" id="shuf" aria-label="shuffle"></button><span id="cur">0:00</span><div class="pbar" id="pbar"><div class="tr"><div class="fl" id="fill"></div></div></div><span id="dur">0:00</span><button class="mb" id="loop1" aria-label="loop this song"></button></div>
+    <div class="left hide" id="left"></div>
   </div>
 </div>
 
@@ -188,11 +193,13 @@ header { padding: 8px 14px; border-bottom: 1px solid var(--line); background: va
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const fmt = s => { if (!isFinite(s) || s <= 0) return '0:00'; s = Math.round(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+// 29234 s → "8h 7m"; under an hour → "42m"
+const hm = s => { s = Math.max(0, Math.round(s / 60)); const h = Math.floor(s / 60), m = s % 60; return h ? `${h}h ${m}m` : `${m}m`; };
 const mb = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB';
 function toast(msg) { const t = el('div', 'toast', msg); document.body.append(t); setTimeout(() => t.remove(), 2600); }
 const audio = $('#audio');
 const CFG = JSON.parse(localStorage.getItem('codec.cfg') || '{}');   // { server, token, name }
-const APP_VERSION = '2026-12-13.3';   // bump on every change: shown in ⋯ so you can tell the phone updated
+const APP_VERSION = '2026-12-13.4';   // bump on every change: shown in ⋯ so you can tell the phone updated
 const saveCfg = () => localStorage.setItem('codec.cfg', JSON.stringify(CFG));
 
 // ── IndexedDB: downloaded songs (audio + cover blobs) and cached library ──
@@ -371,11 +378,14 @@ function render() {
       : ONLINE ? 'The library is empty.\nTap “+ add” to add songs you own.' : 'Offline — showing the last library I saw.\nConnect Tailscale to refresh.'));
     return;
   }
+  const secs = list.reduce((a, t) => a + (t.duration || 0), 0);
+  const tot = el('div', 'total'); tot.innerHTML = `// ${list.length} song${list.length === 1 ? '' : 's'} · <b>${hm(secs)}</b> to play it all`;
+  L.append(tot);
   if (MODE === 'artists') {
     const by = new Map();
     for (const t of list) { if (!by.has(t.artist)) by.set(t.artist, []); by.get(t.artist).push(t); }
     for (const [artist, ts] of by) {
-      const g = el('div', 'group'); g.append(el('span', null, `// ${artist} (${ts.length})`), el('span', 'grow'));
+      const g = el('div', 'group'); g.append(el('span', null, `// ${artist} (${ts.length} · ${hm(ts.reduce((a, t) => a + (t.duration || 0), 0))})`), el('span', 'grow'));
       g.append(shufBtn('artist:' + artist, ts), loopBtn('artist:' + artist, () => ts, artist));
       if (ONLINE && ts.some(t => !DL.has(t.p))) { const b = el('button', 'btn sm', '↓ all'); b.onclick = () => downloadMany(ts.filter(t => !DL.has(t.p))); g.append(b); }
       L.append(g);
@@ -486,6 +496,7 @@ function loopBtn(ctx, getList, label) {
   return b;
 }
 function renderModes() {
+  renderLeft(true);
   const s = $('#shuf'); s.innerHTML = ICON_SHUF; s.classList.toggle('on', SHUF); s.setAttribute('aria-pressed', SHUF);
   const l = $('#loop1'); l.innerHTML = ICON_LOOP + (REPEAT === 'one' ? '<span class="one">1</span>' : ''); l.classList.toggle('on', REPEAT === 'one'); l.setAttribute('aria-pressed', REPEAT === 'one');
   document.querySelectorAll('[data-loop]').forEach(b => {
@@ -511,6 +522,7 @@ async function startTrack() {
     navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album || '', artwork: art });
   }
   document.querySelectorAll('.row').forEach(r => r.classList.toggle('playing', r.dataset.p === t.p));
+  renderLeft(true);
 }
 // auto = the song ended by itself (loop-one repeats it; at the end of the list only loop-all wraps)
 function next(auto = false) {
@@ -539,7 +551,21 @@ audio.onended = () => next(true);
 // skip a broken song without looping it forever
 audio.onerror = () => { if (QUEUE[POS]) { toast(`can't play ${QUEUE[POS].title}`); setTimeout(() => { if (POS + 1 < QUEUE.length) { POS++; startTrack(); } }, 800); } };
 audio.onplay = audio.onpause = () => $('#playIco').setAttribute('d', audio.paused ? PLAY : PAUSE);
-audio.ontimeupdate = () => { $('#cur').textContent = fmt(audio.currentTime); $('#dur').textContent = fmt(audio.duration); $('#fill').style.width = (audio.duration ? audio.currentTime / audio.duration * 100 : 0) + '%'; };
+// time left until the queue finishes: rest of this song + every song after it
+var lastLeft = 0;
+function renderLeft(force) {
+  const box = $('#left');
+  if (!QUEUE.length || POS < 0) return box.classList.add('hide');
+  const now = Date.now(); if (!force && now - lastLeft < 1000) return; lastLeft = now;
+  const t = QUEUE[POS];
+  const curLeft = Math.max(0, (isFinite(audio.duration) && audio.duration ? audio.duration : t.duration || 0) - audio.currentTime);
+  const rest = QUEUE.slice(POS + 1).reduce((a, x) => a + (x.duration || 0), 0);
+  const left = (REPEAT === 'one' ? curLeft : curLeft + rest);
+  const ends = new Date(now + left * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  box.classList.remove('hide');
+  box.innerHTML = `song ${POS + 1} of ${QUEUE.length} · <b>${hm(left)}</b> left · ends ${ends}` + (REPEAT === 'all' ? ' (then loops)' : REPEAT === 'one' ? ' (looping this song)' : '');
+}
+audio.ontimeupdate = () => { renderLeft(); $('#cur').textContent = fmt(audio.currentTime); $('#dur').textContent = fmt(audio.duration); $('#fill').style.width = (audio.duration ? audio.currentTime / audio.duration * 100 : 0) + '%'; };
 $('#pbar').onclick = e => { const r = e.currentTarget.getBoundingClientRect(); if (audio.duration) audio.currentTime = (e.clientX - r.left) / r.width * audio.duration; };
 if ('mediaSession' in navigator) {
   const m = navigator.mediaSession;
