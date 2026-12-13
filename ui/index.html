@@ -8,19 +8,24 @@
 </head>
 <body>
 <div id="app">
-  <nav id="activity"></nav>
-  <aside id="sidebar"></aside>
-  <main id="editor">
-    <div id="tabs"></div>
-    <div id="crumbs"></div>
-    <div id="view"></div>
-  </main>
-  <section id="player"></section>
-  <footer id="status"></footer>
+  <div id="work">
+    <nav id="activity"></nav>
+    <aside id="sidebar"></aside>
+    <main id="editor">
+      <div id="tabs"></div>
+      <div id="crumbs"></div>
+      <div id="view"></div>
+    </main>
+  </div>
+  <section id="player" class="panel" data-panel="player"></section>
+  <footer id="status" class="panel" data-panel="status"></footer>
 </div>
+<div id="editbar"></div>
+<div id="drawer"></div>
 <div id="overlay"></div>
 <div id="menu"></div>
 <div id="toasts"></div>
+<div id="nowplaying" aria-live="polite"></div>
 <audio id="audio" preload="auto"></audio>
 <script src="codec://app/app.js"></script>
 </body>

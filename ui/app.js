@@ -117,6 +117,7 @@ async function getJSON(url, { timeout = 15000, headers } = {}) {
 const S = {
   playlists: [], favStations: [], recent: [], featured: ['Laufey', 'beabadoobee'],
   volume: 0.8, muted: false, shuffle: false, repeat: 'off', seeded: {}, fullOnly: true,
+  ui: null, // panel layout (see "panels")
 };
 let USER = null;
 let LIB = { tracks: [], folders: [], loading: true };
@@ -261,14 +262,14 @@ function playable(t) {
 
 // ───────────────────────── player ─────────────────────────
 const audio = $('#audio');
-const P = { base: [], list: [], pos: -1, cur: null, errors: 0 };
+const P = { base: [], list: [], pos: -1, cur: null, errors: 0, ctx: null }; // ctx: 'library' | 'pl:<id>' | null — what the queue was started from
 
 function shuffled(a) {
   a = a.slice();
   for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
   return a;
 }
-function playList(tracks, i = 0) {
+function playList(tracks, i = 0, ctx = null) {
   const target = playable(tracks[i]);
   tracks = tracks.map(playable).filter(t => t && t.src);
   if (!tracks.length) return toast(S.fullOnly ? `None of these songs are in your library yet — add the files to ${LIB.folders[0] || '~/Music'} to play them in full` : 'Nothing playable here', true);
@@ -279,7 +280,7 @@ function playList(tracks, i = 0) {
     P.list = [first, ...shuffled(tracks.filter((_, k) => k !== i))];
     P.pos = 0;
   } else { P.list = tracks.slice(); P.pos = i; }
-  P.errors = 0;
+  P.errors = 0; P.ctx = ctx;
   startCurrent();
 }
 const playOne = t => playList([t], 0);
@@ -342,6 +343,24 @@ function setShuffle(on) {
   renderPlayerState(); refreshQueueView();
 }
 function cycleRepeat() { S.repeat = { off: 'all', all: 'one', one: 'off' }[S.repeat]; save(); renderPlayerState(); }
+// loop the song that's playing (button beside play/pause)
+function toggleLoopOne() {
+  S.repeat = S.repeat === 'one' ? 'off' : 'one'; save(); renderPlayerState();
+  toast(S.repeat === 'one' ? 'Looping this song' : 'Loop off');
+}
+// loop a whole library / playlist: starts it if it isn't what's playing
+const loopingCtx = ctx => S.repeat === 'all' && P.ctx === ctx;
+function toggleLoopCtx(ctx, tracks, label) {
+  if (loopingCtx(ctx)) { S.repeat = 'off'; save(); renderPlayerState(); return toast('Loop off'); }
+  if (P.ctx !== ctx || !P.cur) {
+    playList(tracks, S.shuffle ? Math.floor(Math.random() * tracks.length) : 0, ctx);
+    if (P.ctx !== ctx) return; // nothing playable
+  }
+  S.repeat = 'all'; save(); renderPlayerState(); toast(`Looping ${label}`);
+}
+function loopBtn(ctx, tracks, label) {
+  return h('button', { class: 'btn loop' + (loopingCtx(ctx) ? ' on' : ''), 'data-loop': ctx, title: `Loop ${label}`, onclick: () => toggleLoopCtx(ctx, tracks(), label) }, ic('repeat', 'xs'), 'loop');
+}
 function setVolume(v) {
   S.volume = Math.max(0, Math.min(1, v)); S.muted = S.volume === 0 ? S.muted : false;
   audio.volume = S.volume; audio.muted = S.muted; save(); renderVolume();
@@ -370,10 +389,28 @@ if ('mediaSession' in navigator) {
   set('pause', () => audio.pause());
   set('nexttrack', () => next());
   set('previoustrack', () => prev());
-  set('seekto', d => { if (isFinite(audio.duration)) audio.currentTime = d.seekTime; });
-  set('seekforward', () => { audio.currentTime += 10; });
-  set('seekbackward', () => { audio.currentTime -= 10; });
+  set('seekto', d => { if (isFinite(audio.duration)) { audio.currentTime = d.seekTime; syncPositionState(); } });
+  // MPRIS Seek (playerctl position 5+ / 5-) arrives here with the offset in seekOffset
+  set('seekforward', d => { audio.currentTime = Math.min(audio.currentTime + (d?.seekOffset || 10), audio.duration || Infinity); syncPositionState(); });
+  set('seekbackward', d => { audio.currentTime = Math.max(0, audio.currentTime - (d?.seekOffset || 10)); syncPositionState(); });
 }
+
+// Tell the media session where we are. WebKit's MPRIS bridge needs this for SetPosition
+// (playerctl position 42 / clicking a widget's progress bar). Radio streams have no duration: skip.
+let lastPosSync = 0;
+function syncPositionState(force = true) {
+  if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
+  const now = performance.now();
+  if (!force && now - lastPosSync < 1000) return;
+  lastPosSync = now;
+  try {
+    const d = audio.duration;
+    if (isFinite(d) && d > 0) navigator.mediaSession.setPositionState({ duration: d, playbackRate: audio.playbackRate || 1, position: Math.min(audio.currentTime, d) });
+    else navigator.mediaSession.setPositionState();
+  } catch (e) { }
+}
+audio.addEventListener('timeupdate', () => syncPositionState(false));
+for (const ev of ['durationchange', 'seeked', 'ratechange', 'play', 'pause']) audio.addEventListener(ev, () => syncPositionState());
 
 function onTrackChange() {
   const t = P.cur;
@@ -384,6 +421,27 @@ function onTrackChange() {
   document.title = t ? `${t.title} · ${t.artist} — Codec` : 'Codec';
   $$('tr.tr').forEach(r => r.classList.toggle('playing', r.dataset.id === t?.id));
   renderNowPlaying(); renderStatus(); refreshQueueView(); renderSidebarPlaying();
+  showNowPlaying(t);
+  if (t) post('nowPlaying', { title: t.title, artist: t.artist, art: t.art || '' });
+}
+
+// Small glass popup, bottom-right: now playing "<song>" by <artist>. Shown on every track change.
+let npTimer = 0;
+function showNowPlaying(t) {
+  const el = $('#nowplaying');
+  if (!el || !t) return;
+  const eq = h('span', { class: 'eqbars' }, h('i'), h('i'), h('i'));
+  const txt = h('span', { class: 'np-txt' },
+    h('span', { class: 'np-kw' }, 'now playing '),
+    h('span', { class: 'np-str' }, `"${t.title || 'Unknown'}"`),
+    h('span', { class: 'np-kw' }, ' by '),
+    h('span', { class: 'np-fn' }, t.artist || 'Unknown'),
+    h('span', { class: 'np-caret' }));
+  el.replaceChildren(eq, txt);
+  el.title = `${t.title} by ${t.artist}`;
+  el.classList.add('on'); document.body.classList.add('np-on');
+  clearTimeout(npTimer);
+  npTimer = setTimeout(() => { el.classList.remove('on'); document.body.classList.remove('np-on'); }, 4500);
 }
 
 // ───────────────────────── player UI ─────────────────────────
@@ -409,7 +467,7 @@ function buildPlayer() {
   PL.prev = h('button', { class: 'pbtn', title: 'Previous (Ctrl+←)', onclick: prev }, ic('prev', 'sm'));
   PL.play = h('button', { class: 'pbtn main', title: 'Play / Pause (Space)', onclick: toggle }, ic('play', 'sm'));
   PL.next = h('button', { class: 'pbtn', title: 'Next (Ctrl+→)', onclick: () => next() }, ic('next', 'sm'));
-  PL.repeat = h('button', { class: 'pbtn', title: 'Repeat', onclick: cycleRepeat }, ic('repeat', 'sm'));
+  PL.repeat = h('button', { class: 'pbtn', title: 'Loop this song (Ctrl+R cycles repeat modes)', onclick: toggleLoopOne }, ic('repeat', 'sm'));
   PL.cur = h('span', { class: 'tm' }, '0:00');
   PL.dur = h('span', { class: 'tm' }, '–:––');
   PL.bar = makeBar((f, done) => {
@@ -420,12 +478,12 @@ function buildPlayer() {
   PL.mute = h('button', { class: 'pbtn', title: 'Mute (M)', onclick: () => { S.muted = !S.muted; audio.muted = S.muted; save(); renderVolume(); } }, ic('vol', 'sm'));
   PL.vol = makeBar(f => setVolume(f), 'vol');
   PL.queue = h('button', { class: 'pbtn', title: 'Queue', onclick: () => openView('queue') }, ic('queue', 'sm'));
-  $('#player').append(
-    h('div', { class: 'np' }, PL.cover, h('div', { class: 'txt' }, PL.t1, PL.t2), PL.add),
-    h('div', { class: 'ctl' }, h('div', { class: 'btns' }, PL.shuffle, PL.prev, PL.play, PL.next, PL.repeat),
-      h('div', { class: 'prog' }, PL.cur, PL.bar, PL.dur)),
-    h('div', { class: 'right' }, PL.queue, PL.mute, PL.vol),
-  );
+  // widgets for the panels (see "panels" below)
+  PL.npEl = h('div', { class: 'np' }, PL.cover, h('div', { class: 'txt' }, PL.t1, PL.t2), PL.add);
+  PL.btnsEl = h('div', { class: 'btns' }, PL.shuffle, PL.prev, PL.play, PL.repeat, PL.next);
+  PL.progEl = h('div', { class: 'prog' }, PL.cur, PL.bar, PL.dur);
+  PL.ctlEl = h('div', { class: 'ctl' });
+  PL.volEl = h('div', { class: 'right' }, PL.mute, PL.vol);
 }
 function artEl(src, fallback = 'music') {
   if (!src) return ic(fallback);
@@ -444,8 +502,9 @@ function renderNowPlaying() {
 function renderPlayerState() {
   PL.play.replaceChildren(ic(audio.paused ? 'play' : 'pause', 'sm'));
   PL.shuffle.classList.toggle('on', S.shuffle);
-  PL.repeat.classList.toggle('on', S.repeat !== 'off');
-  PL.repeat.replaceChildren(ic('repeat', 'sm'), S.repeat === 'one' ? h('span', { class: 'one' }, '1') : '');
+  PL.repeat.classList.toggle('on', S.repeat === 'one');
+  PL.repeat.replaceChildren(ic('repeat', 'sm'), h('span', { class: 'one' }, '1'));
+  for (const b of document.querySelectorAll('.btn[data-loop]')) b.classList.toggle('on', loopingCtx(b.dataset.loop));
   renderStatus();
 }
 function renderProgress() {
@@ -462,28 +521,307 @@ function renderVolume() {
   renderStatus();
 }
 
-// ───────────────────────── status bar ─────────────────────────
+// ───────────────────────── panels (Plasma-style, customizable) ─────────────────────────
+// Each panel is a row of widgets. Right-click a panel → "Edit panels" to move, add and
+// remove widgets, drag its edge to change the height, move it to the top, or make it float.
+const si = (content, title, onclick) => h('div', { class: 'si', title, onclick }, content);
 let themeName = 'MIDNIGHT';
-function renderStatus() {
-  const st = $('#status'), t = P.cur;
-  const kind = t ? { local: 'full song · local', preview: 'preview · 30s', cc: 'full song · archive', radio: 'radio · LIVE' }[t.kind] : 'idle';
-  st.classList.toggle('live', t?.kind === 'radio' && !audio.paused);
-  const si = (content, title, onclick) => h('div', { class: 'si', title, onclick }, content);
-  st.replaceChildren(
-    si([ic('music', 'xs'), t ? (audio.paused ? 'paused' : 'playing') : 'codec'], 'Now playing', () => P.cur && openView('queue')),
-    si(kind, 'Source'),
-    P.list.length ? si(`${P.pos + 1}/${P.list.length}`, 'Queue position', () => openView('queue')) : '',
-    S.shuffle ? si('shuffle', 'Shuffle on', () => setShuffle(false)) : '',
-    S.repeat !== 'off' ? si(`repeat:${S.repeat}`, 'Repeat', cycleRepeat) : '',
-    h('div', { class: 'grow' }),
-    si(LIB.loading ? 'scanning…' : `${LIB.tracks.length.toLocaleString()} local`, 'Library', () => openView('library')),
-    si(`${S.playlists.length} playlists`, 'Playlists'),
-    si(`vol ${S.muted ? 'muted' : Math.round(S.volume * 100) + '%'}`, 'Volume'),
-    USER ? si([ic('user', 'xs'), USER], 'Account', e => accountMenu(e)) : '',
-    si(`SYNTAX · ${themeName}`, 'Theme follows heat-mode', () => openView('settings')),
-    si('UTF-8', ''),
-    si([ic('search', 'xs'), 'Ctrl+P'], 'Command palette', () => openPalette()),
+const fmtClock = () => new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+// el: one persistent element (moved between panels) · render: rebuilt on every refresh (null = hidden)
+// parts: things a widget shows; two widgets that share a part can't both be placed.
+const WIDGETS = {
+  nowplaying: { group: 'player', name: 'Now playing', icon: 'music', desc: 'Cover art, title and artist, add to playlist', el: () => PL.npEl },
+  controls: { group: 'player', name: 'Player controls', icon: 'play', desc: 'Transport buttons above the seek bar', parts: ['transport', 'seek'], el: () => { PL.ctlEl.replaceChildren(PL.btnsEl, PL.progEl); return PL.ctlEl; } },
+  transport: { group: 'player', name: 'Transport buttons', icon: 'next', desc: 'Shuffle, previous, play/pause, loop song, next', parts: ['transport'], el: () => PL.btnsEl },
+  seek: { group: 'player', name: 'Seek bar', icon: 'disc', desc: 'Elapsed time, progress, duration', parts: ['seek'], el: () => PL.progEl },
+  volume: { group: 'player', name: 'Volume', icon: 'vol', desc: 'Mute button and volume slider', el: () => PL.volEl },
+  queuebtn: { group: 'player', name: 'Queue button', icon: 'queue', desc: 'Opens the play queue', el: () => PL.queue },
+  playstate: { group: 'status', name: 'Playback state', icon: 'music', desc: 'playing / paused · opens the queue', render: () => si([ic('music', 'xs'), P.cur ? (audio.paused ? 'paused' : 'playing') : 'codec'], 'Now playing', () => P.cur && openView('queue')) },
+  source: { group: 'status', name: 'Source', icon: 'globe', desc: 'Where the current song comes from', render: () => si(P.cur ? { local: 'full song · local', preview: 'preview · 30s', cc: 'full song · archive', radio: 'radio · LIVE' }[P.cur.kind] : 'idle', 'Source') },
+  queuepos: { group: 'status', name: 'Queue position', icon: 'queue', desc: 'Track number in the queue', render: () => P.list.length ? si(`${P.pos + 1}/${P.list.length}`, 'Queue position', () => openView('queue')) : null },
+  modes: { group: 'status', name: 'Shuffle & repeat', icon: 'shuffle', desc: 'Shows when shuffle or repeat is on', render: () => {
+    const a = [S.shuffle ? si('shuffle', 'Shuffle on', () => setShuffle(false)) : null, S.repeat !== 'off' ? si(`repeat:${S.repeat}`, 'Repeat', cycleRepeat) : null].filter(Boolean);
+    return a.length ? a : null;
+  } },
+  library: { group: 'status', name: 'Library count', icon: 'library', desc: 'Number of local songs', render: () => si(LIB.loading ? 'scanning…' : `${LIB.tracks.length.toLocaleString()} local`, 'Library', () => openView('library')) },
+  playlists: { group: 'status', name: 'Playlist count', icon: 'listplus', desc: 'Number of playlists', render: () => si(`${S.playlists.length} playlists`, 'Playlists') },
+  voltext: { group: 'status', name: 'Volume level', icon: 'vol', desc: 'Volume as text', render: () => si(`vol ${S.muted ? 'muted' : Math.round(S.volume * 100) + '%'}`, 'Volume') },
+  account: { group: 'status', name: 'Account', icon: 'user', desc: 'Who is signed in · account menu', render: () => USER ? si([ic('user', 'xs'), USER], 'Account', e => accountMenu(e)) : null },
+  theme: { group: 'status', name: 'Theme', icon: 'gear', desc: 'Current SYNTAX theme · opens settings', render: () => si(`SYNTAX · ${themeName}`, 'Theme follows heat-mode', () => openView('settings')) },
+  palette: { group: 'status', name: 'Command palette', icon: 'search', desc: 'Opens the command palette (Ctrl+P)', render: () => si([ic('search', 'xs'), 'Ctrl+P'], 'Command palette', () => openPalette()) },
+  search: { group: 'status', name: 'Search button', icon: 'search', desc: 'Opens search everything (Ctrl+L)', render: () => si([ic('search', 'xs'), 'search'], 'Search everything', () => openView('search')) },
+  clock: { group: 'status', name: 'Digital clock', icon: 'refresh', desc: 'The current time', render: () => si(fmtClock(), new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })) },
+  encoding: { group: 'status', name: 'Encoding', icon: 'files', desc: 'UTF-8 — purely decorative', render: () => si('UTF-8', '') },
+  spacer: { group: 'layout', name: 'Panel spacer', icon: 'x', desc: 'Flexible space that pushes widgets apart', multi: true, render: () => '' },
+  sep: { group: 'layout', name: 'Separator', icon: 'chev', desc: 'A thin divider line', multi: true, render: () => '' },
+};
+const partsOf = w => WIDGETS[w].parts || [w];
+const PANEL_IDS = ['player', 'status'];
+const PANEL_NAMES = { player: 'Player panel', status: 'Status bar' };
+const PANEL_LIMITS = { player: [34, 160], status: [18, 48] };
+const DEFAULT_UI = () => ({
+  panels: {
+    player: { pos: 'bottom', height: 76, floating: false, hidden: false, widgets: ['nowplaying', 'controls', 'spacer', 'queuebtn', 'volume'] },
+    status: { pos: 'bottom', height: 24, floating: false, hidden: false, widgets: ['playstate', 'source', 'queuepos', 'modes', 'spacer', 'library', 'playlists', 'voltext', 'account', 'theme', 'encoding', 'palette'] },
+  },
+});
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function sanitizeUI() {
+  const d = DEFAULT_UI(), u = S.ui && typeof S.ui === 'object' ? S.ui : {};
+  const out = { panels: {} };
+  const used = new Set();
+  for (const id of PANEL_IDS) {
+    const p = (u.panels && u.panels[id]) || {}, dp = d.panels[id], [lo, hi] = PANEL_LIMITS[id];
+    const widgets = [];
+    for (const w of Array.isArray(p.widgets) ? p.widgets : dp.widgets) {
+      if (!WIDGETS[w]) continue;
+      if (!WIDGETS[w].multi) { if (partsOf(w).some(x => used.has(x))) continue; partsOf(w).forEach(x => used.add(x)); }
+      widgets.push(w);
+    }
+    out.panels[id] = { pos: p.pos === 'top' ? 'top' : 'bottom', height: clamp(+p.height || dp.height, lo, hi), floating: !!p.floating, hidden: !!p.hidden, widgets };
+  }
+  S.ui = out;
+}
+function usedParts() {
+  const used = new Set();
+  for (const id of PANEL_IDS) for (const w of S.ui.panels[id].widgets) if (!WIDGETS[w].multi) partsOf(w).forEach(x => used.add(x));
+  return used;
+}
+const widgetAvailable = w => WIDGETS[w].multi || !partsOf(w).some(x => usedParts().has(x));
+
+let editing = false, selPanel = 'player', dragW = null;
+function layoutPanels() {
+  for (const id of PANEL_IDS) {
+    const cfg = S.ui.panels[id], el = $('#' + id);
+    el.className = 'panel';
+    el.classList.toggle('top', cfg.pos === 'top');
+    el.classList.toggle('floating', cfg.floating);
+    el.classList.toggle('hidden', cfg.hidden);
+    el.classList.toggle('compact', cfg.height < 62);
+    el.classList.toggle('tiny', cfg.height < 44);
+    el.classList.toggle('sel', editing && selPanel === id);
+    el.style.setProperty('--h', cfg.height + 'px');
+    // outermost panel is the status bar, both at the top and the bottom
+    el.style.order = (cfg.pos === 'top' ? -1 : 1) * (id === 'status' ? 2 : 1);
+    const slots = cfg.widgets.map((w, i) => makeSlot(id, w, i));
+    el.replaceChildren(...slots, ...(editing ? [h('div', { class: 'p-tag' }, PANEL_NAMES[id] + (cfg.hidden ? ' · hidden' : '')), panelGrip(id)] : []));
+  }
+  refreshPanels();
+  const bottom = PANEL_IDS.filter(id => S.ui.panels[id].pos === 'bottom' && !S.ui.panels[id].hidden).reduce((n, id) => n + S.ui.panels[id].height + (S.ui.panels[id].floating ? 10 : 0), 0);
+  document.documentElement.style.setProperty('--toast-b', (bottom + 12) + 'px');
+  renderEditbar();
+  if ($('#drawer').classList.contains('on')) renderDrawer();
+}
+function makeSlot(panel, w, i) {
+  const W = WIDGETS[w];
+  const slot = h('div', { class: 'w', dataset: { w, i: String(i) } }, h('div', { class: 'wc' }, W.el ? W.el() : null));
+  if (editing) {
+    slot.draggable = true;
+    slot.title = W.name + ' — drag to move';
+    slot.append(h('button', { class: 'w-x', title: 'Remove ' + W.name, onclick: e => { e.stopPropagation(); removeWidget(panel, i); } }, ic('x')));
+    slot.addEventListener('dragstart', e => {
+      dragW = { panel, i };
+      e.dataTransfer.setData('application/x-codec-widget', w);
+      e.dataTransfer.effectAllowed = 'move';
+      slot.classList.add('dragging');
+    });
+    slot.addEventListener('dragend', endWidgetDrag);
+  }
+  return slot;
+}
+// re-render the text widgets (status bar items, clock…)
+function refreshPanels() {
+  for (const slot of $$('.panel > .w')) {
+    const W = WIDGETS[slot.dataset.w];
+    if (!W.render) continue;
+    let c = W.render();
+    const empty = c == null;
+    if (empty && editing) c = h('span', { class: 'ghost' }, W.name);
+    slot.firstChild.replaceChildren(...[c ?? []].flat());
+    slot.classList.toggle('empty', empty && !W.multi);
+  }
+  $('#status').classList.toggle('live', P.cur?.kind === 'radio' && !audio.paused);
+}
+function renderStatus() { refreshPanels(); }
+setInterval(() => { for (const s of $$('.panel > .w[data-w=clock] .si')) s.textContent = fmtClock(); }, 10000);
+
+function setUI(fn) { fn(S.ui); save(); layoutPanels(); }
+function removeWidget(panel, i) { setUI(u => u.panels[panel].widgets.splice(i, 1)); }
+function addWidget(w, panel = selPanel, at) {
+  if (!widgetAvailable(w)) { toast(`${WIDGETS[w].name} is already on a panel`); return; }
+  setUI(u => { const ws = u.panels[panel].widgets; ws.splice(at ?? ws.length, 0, w); });
+}
+function endWidgetDrag() {
+  dragW = null;
+  $$('.drop-mark').forEach(m => m.remove());
+  $$('.w.dragging').forEach(s => s.classList.remove('dragging'));
+  $('#drawer').classList.remove('droptarget');
+}
+function dropIndex(panelEl, x) {
+  const slots = $$(':scope > .w', panelEl);
+  for (let i = 0; i < slots.length; i++) { const r = slots[i].getBoundingClientRect(); if (x < r.left + r.width / 2) return { i, x: r.left }; }
+  const last = slots[slots.length - 1]?.getBoundingClientRect();
+  return { i: slots.length, x: last ? last.right : panelEl.getBoundingClientRect().left + 10 };
+}
+for (const id of PANEL_IDS) {
+  const el = $('#' + id);
+  el.addEventListener('dragover', e => {
+    if (!editing || !e.dataTransfer.types.includes('application/x-codec-widget')) return;
+    e.preventDefault();
+    const { x } = dropIndex(el, e.clientX);
+    let m = $(':scope > .drop-mark', el);
+    if (!m) { $$('.drop-mark').forEach(o => o.remove()); m = h('div', { class: 'drop-mark' }); el.append(m); }
+    m.style.left = (x - el.getBoundingClientRect().left) + 'px';
+  });
+  el.addEventListener('dragleave', e => { if (!el.contains(e.relatedTarget)) $(':scope > .drop-mark', el)?.remove(); });
+  el.addEventListener('drop', e => {
+    if (!editing || !e.dataTransfer.types.includes('application/x-codec-widget')) return;
+    e.preventDefault();
+    let { i } = dropIndex(el, e.clientX);
+    const w = e.dataTransfer.getData('application/x-codec-widget');
+    const from = dragW;
+    endWidgetDrag();
+    selPanel = id;
+    if (from) setUI(u => {
+      const [moved] = u.panels[from.panel].widgets.splice(from.i, 1);
+      if (from.panel === id && from.i < i) i--;
+      u.panels[id].widgets.splice(i, 0, moved);
+    });
+    else if (WIDGETS[w]) addWidget(w, id, i);
+  });
+  el.addEventListener('click', e => { if (editing && selPanel !== id) { selPanel = id; layoutPanels(); } }, true);
+}
+// right-click anywhere on a panel → panel menu (capture phase, so nothing inside can swallow it)
+document.addEventListener('contextmenu', e => {
+  const path = e.composedPath();
+  if (path.some(n => n.matches?.('input, textarea, #menu'))) return;
+  const panel = path.find(n => n.classList?.contains('panel'));
+  if (panel) panelMenu(e, panel.dataset.panel);
+}, true);
+function panelMenu(e, id) {
+  const cfg = S.ui.panels[id];
+  showMenu(e, [
+    { header: PANEL_NAMES[id].toLowerCase() },
+    editing ? { label: 'Done editing', icon: 'x', action: () => setEditing(false) } : { label: 'Edit panels…', icon: 'edit', action: () => { selPanel = id; setEditing(true); } },
+    { label: 'Add widgets…', icon: 'plus', action: () => { selPanel = id; openDrawer(); } },
+    'sep',
+    { label: cfg.pos === 'top' ? 'Move to bottom' : 'Move to top', icon: 'chev', action: () => setUI(u => { u.panels[id].pos = cfg.pos === 'top' ? 'bottom' : 'top'; }) },
+    { label: cfg.floating ? 'Attach to edge' : 'Floating panel', icon: 'disc', action: () => setUI(u => { u.panels[id].floating = !cfg.floating; }) },
+    ...PANEL_IDS.filter(o => o !== id || !cfg.hidden).map(o => ({ label: (S.ui.panels[o].hidden ? 'Show ' : 'Hide ') + PANEL_NAMES[o].toLowerCase(), icon: 'files', action: () => togglePanel(o) })),
+  ]);
+}
+function togglePanel(id) { setUI(u => { u.panels[id].hidden = !u.panels[id].hidden; }); }
+function setEditing(on) {
+  editing = on;
+  document.body.classList.toggle('editing', on);
+  if (!on) closeDrawer();
+  hideMenu();
+  layoutPanels();
+}
+
+// drag the panel's edge to change its height
+function panelGrip(id) {
+  const g = h('div', { class: 'p-grip', title: 'Drag to change the height' });
+  g.addEventListener('pointerdown', e => {
+    e.preventDefault(); e.stopPropagation();
+    g.setPointerCapture(e.pointerId);
+    const cfg = S.ui.panels[id], y0 = e.clientY, h0 = cfg.height, [lo, hi] = PANEL_LIMITS[id];
+    const el = $('#' + id);
+    document.body.classList.add('resizing');
+    const move = ev => {
+      cfg.height = Math.round(clamp(h0 + (cfg.pos === 'top' ? ev.clientY - y0 : y0 - ev.clientY), lo, hi));
+      el.style.setProperty('--h', cfg.height + 'px');
+      el.classList.toggle('compact', cfg.height < 62);
+      el.classList.toggle('tiny', cfg.height < 44);
+      const v = $('#editbar .val'); if (v && selPanel === id) v.textContent = cfg.height + 'px';
+    };
+    const up = () => {
+      g.removeEventListener('pointermove', move); g.removeEventListener('pointerup', up); g.removeEventListener('pointercancel', up);
+      document.body.classList.remove('resizing');
+      save(); layoutPanels();
+    };
+    g.addEventListener('pointermove', move); g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
+  });
+  return g;
+}
+
+// floating toolbar shown while editing (like Plasma's panel configuration bar)
+function renderEditbar() {
+  const bar = $('#editbar');
+  if (!editing) { bar.replaceChildren(); return; }
+  const id = selPanel, cfg = S.ui.panels[id], [lo, hi] = PANEL_LIMITS[id];
+  const seg = (opts, cur, set) => h('div', { class: 'seg' }, opts.map(([v, l]) => h('div', { class: v === cur ? 'on' : '', onclick: () => set(v) }, l)));
+  const chk = (label, val, set) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: val, onchange: e => set(e.target.checked) }), label);
+  const step = d => setUI(u => { u.panels[id].height = clamp(cfg.height + d, lo, hi); });
+  bar.replaceChildren(
+    seg(PANEL_IDS.map(p => [p, PANEL_NAMES[p]]), id, v => { selPanel = v; layoutPanels(); }),
+    h('div', { class: 'vr' }),
+    h('div', { class: 'grp' }, h('span', { class: 'lbl' }, 'height'),
+      h('button', { class: 'iconbtn', title: 'Thinner', onclick: () => step(-2) }, '−'),
+      h('span', { class: 'val' }, cfg.height + 'px'),
+      h('button', { class: 'iconbtn', title: 'Thicker', onclick: () => step(2) }, '+')),
+    h('div', { class: 'grp' }, h('span', { class: 'lbl' }, 'position'), seg([['top', 'top'], ['bottom', 'bottom']], cfg.pos, v => setUI(u => { u.panels[id].pos = v; }))),
+    chk('floating', cfg.floating, v => setUI(u => { u.panels[id].floating = v; })),
+    chk('visible', !cfg.hidden, v => setUI(u => { u.panels[id].hidden = !v; })),
+    h('div', { class: 'vr' }),
+    h('button', { class: 'btn', onclick: openDrawer }, ic('plus', 'xs'), 'add widgets'),
+    h('button', { class: 'btn ghost', title: 'Put both panels back the way they were', onclick: resetPanels }, ic('refresh', 'xs'), 'reset'),
+    h('button', { class: 'btn pri', onclick: () => setEditing(false) }, 'done'),
   );
+  // sit just inside the screen, next to the selected panel
+  const r = $('#' + id).getBoundingClientRect();
+  bar.style.top = bar.style.bottom = '';
+  if (cfg.pos === 'top') bar.style.top = Math.min(innerHeight - 60, r.bottom + 14) + 'px';
+  else bar.style.bottom = Math.min(innerHeight - 60, innerHeight - r.top + 14) + 'px';
+}
+function resetPanels() {
+  const d = DEFAULT_UI();
+  setUI(u => { u.panels = d.panels; });
+  toast('Panels reset to default');
+}
+addEventListener('resize', () => editing && renderEditbar());
+
+// "Add widgets" drawer: drag a widget onto a panel, or click it to add it to the selected panel
+let drawerQuery = '';
+function openDrawer() {
+  if (!editing) setEditing(true);
+  $('#drawer').classList.add('on');
+  renderDrawer();
+  setTimeout(() => $('#drawer .ds')?.focus(), 50);
+}
+function closeDrawer() { $('#drawer').classList.remove('on'); }
+function renderDrawer() {
+  const d = $('#drawer');
+  const q = drawerQuery.toLowerCase();
+  const card = ([w, W]) => {
+    const ok = widgetAvailable(w);
+    const c = h('div', { class: 'wcard' + (ok ? '' : ' used'), draggable: ok, title: ok ? `Drag onto a panel, or click to add to the ${PANEL_NAMES[selPanel].toLowerCase()}` : 'Already on a panel',
+      onclick: () => ok && addWidget(w) },
+      h('div', { class: 'wi' }, ic(W.icon, 'sm')), h('div', null, h('div', { class: 'wn' }, W.name), h('div', { class: 'wd' }, W.desc)));
+    if (ok) {
+      c.addEventListener('dragstart', e => { dragW = null; e.dataTransfer.setData('application/x-codec-widget', w); e.dataTransfer.effectAllowed = 'copy'; });
+      c.addEventListener('dragend', endWidgetDrag);
+    }
+    return c;
+  };
+  const list = h('div', { class: 'dl' });
+  for (const [g, label] of [['player', 'player'], ['status', 'status & info'], ['layout', 'layout']]) {
+    const items = Object.entries(WIDGETS).filter(([w, W]) => W.group === g && (!q || (W.name + ' ' + W.desc).toLowerCase().includes(q)));
+    if (items.length) list.append(h('div', { class: 'dgrp' }, label), ...items.map(card));
+  }
+  const search = h('input', { class: 'input ds', placeholder: 'search widgets…', value: drawerQuery, oninput: e => { drawerQuery = e.target.value; const pos = e.target.selectionStart; renderDrawer(); const s = $('#drawer .ds'); s.focus(); s.setSelectionRange(pos, pos); } });
+  d.replaceChildren(
+    h('div', { class: 'dh' }, ic('plus', 'sm'), 'Add widgets', h('div', { class: 'spacer' }), h('button', { class: 'iconbtn', title: 'Close', onclick: closeDrawer }, ic('x', 'xs'))),
+    search,
+    h('div', { class: 'dhint' }, `// drag onto a panel · click adds to the ${PANEL_NAMES[selPanel].toLowerCase()} · drop a panel widget here to remove it`),
+    list,
+  );
+}
+{
+  const d = $('#drawer');
+  d.addEventListener('dragover', e => { if (dragW && e.dataTransfer.types.includes('application/x-codec-widget')) { e.preventDefault(); d.classList.add('droptarget'); } });
+  d.addEventListener('dragleave', e => { if (!d.contains(e.relatedTarget)) d.classList.remove('droptarget'); });
+  d.addEventListener('drop', e => { if (!dragW) return; e.preventDefault(); const f = dragW; endWidgetDrag(); removeWidget(f.panel, f.i); });
 }
 
 // ───────────────────────── tabs / views ─────────────────────────
@@ -728,7 +1066,7 @@ function showMenu(e, items) {
   m.style.top = Math.min(e.clientY, innerHeight - r.height - 8) + 'px';
 }
 function hideMenu() { $('#menu').classList.remove('on'); }
-document.addEventListener('mousedown', e => { if (!e.target.closest('#menu')) hideMenu(); });
+document.addEventListener('mousedown', e => { if (e.button !== 2 && !e.target.closest?.('#menu')) hideMenu(); });
 
 function playlistTargets(tracks) {
   return [
@@ -758,8 +1096,9 @@ function trackMenu(e, t, { tracks, index, playlistId }) {
 }
 function playlistMenu(e, p) {
   showMenu(e, [
-    { label: 'Play', icon: 'play', action: () => playList(p.tracks) },
-    { label: 'Shuffle play', icon: 'shuffle', action: () => { setShuffle(true); playList(p.tracks, Math.floor(Math.random() * p.tracks.length)); } },
+    { label: 'Play', icon: 'play', action: () => playList(p.tracks, 0, 'pl:' + p.id) },
+    { label: 'Shuffle play', icon: 'shuffle', action: () => { setShuffle(true); playList(p.tracks, Math.floor(Math.random() * p.tracks.length), 'pl:' + p.id); } },
+    { label: 'Loop playlist', icon: 'repeat', action: () => toggleLoopCtx('pl:' + p.id, p.tracks, 'playlist') },
     { label: 'Add to queue', icon: 'queue', action: () => enqueue(p.tracks) },
     'sep',
     { label: 'Add artists…', icon: 'bolt', action: () => fromArtistsModal(p.id) },
@@ -958,6 +1297,11 @@ const COMMANDS = [
   { label: 'Pin an artist to featured…', run: pinArtistPrompt },
   { label: 'Clear queue', run: clearQueue },
   { label: 'Close tab', k: 'Ctrl+W', run: () => active && closeTab(active) },
+  { label: 'Edit panels', k: 'Ctrl+Shift+E', run: () => setEditing(!editing) },
+  { label: 'Add widgets to a panel…', run: openDrawer },
+  { label: 'Show / hide player panel', run: () => togglePanel('player') },
+  { label: 'Show / hide status bar', run: () => togglePanel('status') },
+  { label: 'Reset panel layout', run: resetPanels },
 ];
 function openPalette(initial = '') {
   const inp = h('input', { value: initial, placeholder: 'search tracks, playlists, artists, stations — or type > for commands' });
@@ -1119,7 +1463,7 @@ function playlistCard(p) {
   const art = arts.length >= 4 ? h('div', { class: 'mosaic' }, arts.map(a => h('img', { src: a, loading: 'lazy' }))) : artEl(arts[0], 'music');
   const c = h('div', { class: 'card', onclick: () => openPlaylist(p.id), oncontextmenu: e => playlistMenu(e, p) },
     h('div', { class: 'art' }, art),
-    h('button', { class: 'play', onclick: e => { e.stopPropagation(); playList(p.tracks); } }, ic('play', 'sm')),
+    h('button', { class: 'play', onclick: e => { e.stopPropagation(); playList(p.tracks, 0, 'pl:' + p.id); } }, ic('play', 'sm')),
     h('div', { class: 'ct' }, p.name), h('div', { class: 'cs' }, `${p.tracks.length} tracks`));
   return c;
 }
@@ -1160,8 +1504,9 @@ function renderLibrary(el, extra = {}) {
       const w = filter.value.toLowerCase().trim();
       const list = !w ? LIB.tracks : LIB.tracks.filter(t => (t.title + ' ' + t.artist + ' ' + t.album).toLowerCase().includes(w));
       holder.replaceChildren(h('div', { class: 'row', style: 'margin:8px 0' },
-        h('button', { class: 'btn pri', onclick: () => playList(list) }, ic('play', 'xs'), 'play all'),
-        h('button', { class: 'btn', onclick: () => { setShuffle(true); playList(list, Math.floor(Math.random() * list.length)); } }, ic('shuffle', 'xs'), 'shuffle'),
+        h('button', { class: 'btn pri', onclick: () => playList(list, 0, 'library') }, ic('play', 'xs'), 'play all'),
+        h('button', { class: 'btn', onclick: () => { setShuffle(true); playList(list, Math.floor(Math.random() * list.length), 'library'); } }, ic('shuffle', 'xs'), 'shuffle'),
+        loopBtn('library', () => list, 'library'),
         h('span', { class: 'cmt' }, `${list.length} tracks · ${fmtLong(list.reduce((a, t) => a + t.duration, 0))}`)),
         trackTable(list.slice(0, 2000), { showKind: false }),
         list.length > 2000 ? h('div', { class: 'empty' }, `// showing 2000 of ${list.length} — filter to narrow`) : '');
@@ -1392,8 +1737,9 @@ function renderPlaylist(el, id) {
     h('div', { class: 'title' }, p.name),
     h('div', { class: 'sub' }, `${p.tracks.length} tracks · ${fmtLong(total)}`, kinds.length ? ' · ' : '', kinds.map(([k, n]) => h('span', { class: 'badge ' + k, style: 'margin-right:6px' }, `${n} ${k}`))),
     h('div', { class: 'row' },
-      h('button', { class: 'btn pri', onclick: () => playList(p.tracks) }, ic('play', 'xs'), 'play'),
-      h('button', { class: 'btn', onclick: () => { setShuffle(true); playList(p.tracks, Math.floor(Math.random() * p.tracks.length)); } }, ic('shuffle', 'xs'), 'shuffle'),
+      h('button', { class: 'btn pri', onclick: () => playList(p.tracks, 0, 'pl:' + p.id) }, ic('play', 'xs'), 'play'),
+      h('button', { class: 'btn', onclick: () => { setShuffle(true); playList(p.tracks, Math.floor(Math.random() * p.tracks.length), 'pl:' + p.id); } }, ic('shuffle', 'xs'), 'shuffle'),
+      loopBtn('pl:' + p.id, () => getPlaylist(p.id)?.tracks || [], 'playlist'),
       h('button', { class: 'btn', onclick: () => fromArtistsModal(p.id) }, ic('bolt', 'xs'), 'add artists'),
       h('button', { class: 'btn ghost', onclick: () => renamePlaylist(p.id) }, ic('edit', 'xs'), 'rename'),
       h('button', { class: 'btn ghost', onclick: () => exportPlaylist(p) }, ic('download', 'xs'), 'export'),
@@ -1464,6 +1810,11 @@ function renderSettings(el) {
           h('div', { class: 'cmt', style: 'margin-top:8px;font-size:12px' }, '// works while Codec is open on this PC · home network only · nobody can delete songs'))) : '',
     );
   }).catch(e => shareBox.replaceChildren(failed('home sharing', e)));
+  el.append(h('div', { class: 'h2' }, '// "panels"'), h('div', { class: 'row' },
+    h('button', { class: 'btn pri', onclick: () => setEditing(true) }, ic('edit', 'xs'), 'edit panels'),
+    h('button', { class: 'btn', onclick: openDrawer }, ic('plus', 'xs'), 'add widgets'),
+    h('button', { class: 'btn ghost', onclick: resetPanels }, ic('refresh', 'xs'), 'reset'),
+    h('span', { class: 'cmt' }, '  // or right-click a bar · Ctrl+Shift+E')));
   el.append(h('div', { class: 'h2' }, '// "theme"'), h('div', { class: 'codeblock' },
     h('div', null, h('span', { class: 'str' }, '"name"'), ': ', h('span', { class: 'str' }, `"SYNTAX · ${themeName}"`), ','),
     h('div', null, h('span', { class: 'str' }, '"source"'), ': ', h('span', { class: 'str' }, '"~/.config/heat/palette.css"'), h('span', { class: 'cmt' }, '  // follows heat-mode day/night automatically'))));
@@ -1554,7 +1905,7 @@ document.addEventListener('keydown', e => {
   const typing = e.target.matches('input, textarea');
   const ctrl = e.ctrlKey || e.metaKey;
   if ($('#overlay.lock')) return;
-  if (e.key === 'Escape') { hideMenu(); if ($('#overlay.on')) closeOverlay(); return; }
+  if (e.key === 'Escape') { hideMenu(); if ($('#overlay.on')) closeOverlay(); else if ($('#drawer.on')) closeDrawer(); else if (editing) setEditing(false); return; }
   if (ctrl && (e.key === 'p' || e.key === 'k')) { e.preventDefault(); openPalette(); return; }
   if (ctrl && e.shiftKey && (e.key === 'P')) { e.preventDefault(); openPalette('>'); return; }
   if ($('#overlay.on')) return;
@@ -1563,6 +1914,7 @@ document.addEventListener('keydown', e => {
   if (ctrl && e.key === 'l') { e.preventDefault(); openView('search'); return; }
   if (ctrl && e.key === 'w') { e.preventDefault(); active && closeTab(active); return; }
   if (ctrl && e.key === ',') { e.preventDefault(); openView('settings'); return; }
+  if (ctrl && e.shiftKey && (e.key === 'E' || e.key === 'e')) { e.preventDefault(); setEditing(!editing); return; }
   if (ctrl && e.key === 'ArrowRight') { e.preventDefault(); next(); return; }
   if (ctrl && e.key === 'ArrowLeft') { e.preventDefault(); prev(); return; }
   if (ctrl && e.key === 's') { e.preventDefault(); setShuffle(!S.shuffle); return; }
@@ -1582,7 +1934,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowRight' && P.cur?.kind !== 'radio') audio.currentTime += 5;
   else if (e.key === 'ArrowLeft' && P.cur?.kind !== 'radio') audio.currentTime -= 5;
 });
-document.addEventListener('contextmenu', e => { if (!e.target.closest('input, textarea')) e.preventDefault(); });
+document.addEventListener('contextmenu', e => { hideMenu(); if (!e.target.closest?.('input, textarea')) e.preventDefault(); });
 
 // ───────────────────────── accounts ─────────────────────────
 function accountMenu(e) {
@@ -1685,6 +2037,7 @@ async function seedFirstPlaylist() {
 (async function boot() {
   buildActivity();
   buildPlayer();
+  sanitizeUI(); layoutPanels();
   await reloadTheme();
   let auth = { user: null, accounts: [] };
   try { auth = await getJSON('codec://app/auth'); } catch (_) { }
@@ -1692,6 +2045,7 @@ async function seedFirstPlaylist() {
   if (!USER) USER = (await authScreen(auth.accounts || [])).user;
   $('#overlay').classList.remove('lock');
   await loadState();
+  sanitizeUI(); layoutPanels();
   audio.volume = S.volume; audio.muted = S.muted;
   renderVolume(); renderPlayerState(); renderNowPlaying(); renderSidebar();
   openView('welcome');

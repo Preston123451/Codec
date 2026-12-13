@@ -3,7 +3,7 @@
 // add music to it. Household PIN required, home-network addresses only,
 // and there is no way to delete anything.
 
-use crate::{config_dir, cover_bytes, data_dir, import_paths, inside_music_folders, safe_name, scan_library, AUDIO_EXT, LIBRARY_CACHE};
+use crate::{config_dir, cover_bytes, data_dir, import_paths, inside_music_folders, safe_name, AUDIO_EXT, LIBRARY_CACHE};
 use password_hash::rand_core::{OsRng, RngCore};
 use serde_json::{json, Value};
 use std::{
@@ -470,12 +470,7 @@ fn api(mut req: Request, method: &Method, path: &str, url: &str, user: &str) {
 }
 
 fn cached_library() -> String {
-    let cached = LIBRARY_CACHE.lock().unwrap().clone();
-    cached.unwrap_or_else(|| {
-        let j = scan_library();
-        *LIBRARY_CACHE.lock().unwrap() = Some(j.clone());
-        j
-    })
+    crate::library_json(false)
 }
 
 fn mime_for(p: &Path) -> &'static str {

@@ -119,6 +119,7 @@ version = "1.0.0"
 dependencies = [
  "argon2",
  "gtk4",
+ "libc",
  "lofty",
  "password-hash",
  "qrcode",

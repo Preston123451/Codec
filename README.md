@@ -28,6 +28,7 @@ Codec is a native Rust + WebKitGTK 6 app (about 1.4 MB). Its UI is laid out like
 - **⚡ Playlist from artists:** type a few artist names and Codec builds one playlist with every song by them. On an account's first sign-in it builds **"First playlist"** (Laufey + beabadoobee).
 - **Artist pages:** your full songs, the discography, and radio stations that fit the style.
 - **Media keys:** play/pause/next/previous work through MPRIS (`playerctl`) with track metadata.
+- **Loop:** loop the current song (beside play/pause), your whole library (beside shuffle), or a playlist (beside the playlist's shuffle).
 - **Queue, shuffle, repeat, search across every source, featured artists.**
 
 ## iPhone app (offline)

@@ -25,6 +25,7 @@ const APP_CSS: &str = include_str!("../ui/app.css");
 const APP_JS: &str = include_str!("../ui/app.js");
 
 static LIBRARY_CACHE: Mutex<Option<String>> = Mutex::new(None);
+static LIBRARY_FP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Username of the signed-in account (lowercase key), if any.
 static CURRENT_USER: Mutex<Option<String>> = Mutex::new(None);
 
@@ -228,6 +229,45 @@ fn added_by_map() -> std::collections::HashMap<String, (String, String)> {
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter_map(|v| Some((v["file"].as_str()?.to_string(), (v["by"].as_str()?.to_string(), v["at"].as_str().unwrap_or("").to_string()))))
         .collect()
+}
+
+/// Cheap fingerprint of every audio file in the music folders (path, size,
+/// mtime), so songs copied straight into ~/Music are noticed without a rescan.
+fn folders_fingerprint() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut files = Vec::new();
+    for f in music_folders() {
+        walk(&f, 0, &mut files);
+    }
+    files.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in &files {
+        p.hash(&mut h);
+        if let Ok(m) = fs::metadata(p) {
+            m.len().hash(&mut h);
+            m.modified().ok().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// The library JSON, rescanned only when the folders changed (or `force`).
+/// A change bumps LIB_VERSION so the desktop UI and phones refresh.
+pub fn library_json(force: bool) -> String {
+    let fp = folders_fingerprint();
+    let prev = LIBRARY_FP.load(std::sync::atomic::Ordering::Relaxed);
+    if !force && fp == prev {
+        if let Some(c) = LIBRARY_CACHE.lock().unwrap().clone() {
+            return c;
+        }
+    }
+    let json = scan_library();
+    *LIBRARY_CACHE.lock().unwrap() = Some(json.clone());
+    LIBRARY_FP.store(fp, std::sync::atomic::Ordering::Relaxed);
+    if prev != 0 && fp != prev {
+        share::LIB_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    json
 }
 
 fn scan_library() -> String {
@@ -471,7 +511,14 @@ fn handle_scheme(req: &URISchemeRequest) {
         "/theme.css" => respond(req, theme_css().into_bytes(), "text/css"),
         "/icon.svg" => respond(req, include_bytes!("../assets/codec.svg").to_vec(), "image/svg+xml"),
         "/share" => respond(req, share::status().to_string().into_bytes(), "application/json"),
-        "/libversion" => respond(req, share::LIB_VERSION.load(std::sync::atomic::Ordering::Relaxed).to_string().into_bytes(), "text/plain"),
+        "/libversion" => {
+            let req = req.clone();
+            glib::spawn_future_local(async move {
+                let _ = gio::spawn_blocking(|| library_json(false)).await;
+                let v = share::LIB_VERSION.load(std::sync::atomic::Ordering::Relaxed).to_string();
+                respond(&req, v.into_bytes(), "text/plain");
+            });
+        }
         "/auth" => {
             let j = json!({ "user": current_display_name(), "accounts": list_accounts() });
             respond(req, j.to_string().into_bytes(), "application/json")
@@ -482,15 +529,9 @@ fn handle_scheme(req: &URISchemeRequest) {
         }
         "/library" => {
             let refresh = query_param(&uri, "refresh").is_some();
-            if !refresh {
-                if let Some(c) = LIBRARY_CACHE.lock().unwrap().clone() {
-                    return respond(req, c.into_bytes(), "application/json");
-                }
-            }
             let req = req.clone();
             glib::spawn_future_local(async move {
-                let json = gio::spawn_blocking(scan_library).await.unwrap_or_else(|_| "{\"tracks\":[]}".into());
-                *LIBRARY_CACHE.lock().unwrap() = Some(json.clone());
+                let json = gio::spawn_blocking(move || library_json(refresh)).await.unwrap_or_else(|_| "{\"tracks\":[]}".into());
                 respond(&req, json.into_bytes(), "application/json");
             });
         }
@@ -621,6 +662,7 @@ fn handle_message(view: &WebView, window: &gtk4::ApplicationWindow, msg: &str) {
                 gtk4::FileLauncher::new(Some(&f)).launch(Some(window), gio::Cancellable::NONE, |_| {});
             }
         }
+        "nowPlaying" => notify_now_playing(&v),
         "log" => eprintln!("[codec js] {}", v["msg"].as_str().unwrap_or("")),
         "restart" => {
             if let Ok(exe) = std::env::current_exe() {
@@ -632,6 +674,72 @@ fn handle_message(view: &WebView, window: &gtk4::ApplicationWindow, msg: &str) {
     }
 }
 
+/// Id of the last now-playing notification, so each new song replaces it.
+static NP_NOTIFY_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Desktop notification for every new track, sent straight to the notification
+/// daemon over D-Bus (org.freedesktop.Notifications). GNotification goes through
+/// the desktop portal on newer GLib, which drops it on Hyprland and other
+/// compositors without a portal notification backend.
+fn notify_now_playing(v: &Value) {
+    let title = v["title"].as_str().filter(|s| !s.is_empty()).unwrap_or("Unknown");
+    let artist = v["artist"].as_str().filter(|s| !s.is_empty()).unwrap_or("Unknown");
+    let body = format!("{} by {}", glib::markup_escape_text(title), glib::markup_escape_text(artist));
+
+    let mut hints = std::collections::HashMap::<String, glib::Variant>::new();
+    hints.insert("desktop-entry".into(), "codec-player".to_variant());
+    hints.insert("category".into(), "x-codec.nowplaying".to_variant());
+    hints.insert("transient".into(), true.to_variant());
+    // Local cover art when the track has it, otherwise the Codec icon.
+    let cover = v["art"]
+        .as_str()
+        .filter(|a| a.starts_with("codec://app/cover?"))
+        .and_then(|a| query_param(a, "p"))
+        .map(PathBuf::from)
+        .filter(|p| inside_music_folders(p))
+        .and_then(|p| cover_bytes(&p));
+    if let Some((bytes, mime)) = cover {
+        let dir = glib::user_cache_dir().join("codec");
+        let ext = if mime.contains("png") { "png" } else { "jpg" };
+        let file = dir.join(format!("now-playing.{ext}"));
+        if fs::create_dir_all(&dir).is_ok() && fs::write(&file, bytes).is_ok() {
+            hints.insert("image-path".into(), file.to_string_lossy().to_string().to_variant());
+        }
+    }
+
+    let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return };
+    let args = (
+        "Codec",
+        NP_NOTIFY_ID.load(std::sync::atomic::Ordering::Relaxed),
+        "codec-player",
+        "Now playing",
+        body.as_str(),
+        Vec::<String>::new(),
+        hints,
+        4500i32,
+    )
+        .to_variant();
+    bus.call(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        "org.freedesktop.Notifications",
+        "Notify",
+        Some(&args),
+        Some(glib::VariantTy::new("(u)").unwrap()),
+        gio::DBusCallFlags::NONE,
+        3000,
+        gio::Cancellable::NONE,
+        |res| match res {
+            Ok(r) => {
+                if let Some((id,)) = r.get::<(u32,)>() {
+                    NP_NOTIFY_ID.store(id, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            Err(e) => eprintln!("[codec] notification failed: {e}"),
+        },
+    );
+}
+
 // ───────────────────────── UI ─────────────────────────
 
 fn load_geometry() -> (i32, i32, bool) {
@@ -640,6 +748,38 @@ fn load_geometry() -> (i32, i32, bool) {
     match v.as_slice() {
         [w, h, m] if *w > 300 && *h > 300 => (*w, *h, *m != 0),
         _ => (1360, 860, false),
+    }
+}
+
+/// Keep playback smooth while a game runs. Games get boosted (ananicy-cpp "Game" = nice -5,
+/// gamemode), while WebKit's sandbox launcher `bwrap` is classed as a background "Service"
+/// (nice 10) — so every GStreamer audio thread in the web process starts at nice 10 and gets
+/// starved. Raise Codec and all its WebKit child processes to the best priority RLIMIT_NICE
+/// allows (-11 for the `audio` group; no root needed). Only ever raises, never lowers.
+fn boost_priority() {
+    let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let target: i32 = if unsafe { libc::getrlimit(libc::RLIMIT_NICE, &mut lim) } == 0 {
+        (20 - lim.rlim_cur.min(40) as i32).clamp(-11, 0)
+    } else {
+        0
+    };
+    let mut pids = vec![std::process::id()];
+    let mut i = 0;
+    while i < pids.len() && i < 64 {
+        let pid = pids[i];
+        i += 1;
+        let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else { continue };
+        for t in tasks.flatten() {
+            let Some(tid) = t.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+            if let Ok(c) = fs::read_to_string(t.path().join("children")) {
+                pids.extend(c.split_whitespace().filter_map(|x| x.parse::<u32>().ok()));
+            }
+            // per-thread nice: getpriority/setpriority with a TID act on that one thread
+            let cur = unsafe { libc::getpriority(libc::PRIO_PROCESS as _, tid) };
+            if cur > target {
+                unsafe { libc::setpriority(libc::PRIO_PROCESS as _, tid, target) };
+            }
+        }
     }
 }
 
@@ -770,6 +910,13 @@ fn build_ui(app: &gtk4::Application) {
     let start = std::env::var("CODEC_URL").unwrap_or_else(|_| "codec://app/index.html".into());
     view.load_uri(&start);
     window.present();
+
+    // GStreamer starts new threads for each song, so re-check every few seconds.
+    boost_priority();
+    glib::timeout_add_seconds_local(4, || {
+        boost_priority();
+        glib::ControlFlow::Continue
+    });
 }
 
 fn main() -> glib::ExitCode {
