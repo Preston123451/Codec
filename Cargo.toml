@@ -1,0 +1,23 @@
+[package]
+name = "codec"
+version = "1.0.0"
+edition = "2021"
+
+[[bin]]
+name = "codec-player"
+path = "src/main.rs"
+
+[dependencies]
+webkit6 = { version = "0.6", features = ["v2_52"] }
+gtk4 = { version = "0.11", features = ["v4_18"] }
+lofty = "0.26"
+serde_json = "1"
+argon2 = "0.5"
+password-hash = { version = "0.5", features = ["getrandom"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

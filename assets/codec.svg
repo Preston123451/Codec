@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#18202d"/><stop offset="1" stop-color="#0b0f17"/>
+    </linearGradient>
+    <linearGradient id="note" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#c792ea"/><stop offset="1" stop-color="#6cb6ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="url(#bg)"/>
+  <rect x="25.5" y="25.5" width="461" height="461" rx="102.5" fill="none" stroke="#6cb6ff" stroke-opacity=".35" stroke-width="3"/>
+  <!-- editor dots -->
+  <circle cx="92" cy="88" r="11" fill="#ff6b6b" fill-opacity=".85"/>
+  <circle cx="126" cy="88" r="11" fill="#ffcb6b" fill-opacity=".85"/>
+  <circle cx="160" cy="88" r="11" fill="#8ddb8c" fill-opacity=".85"/>
+  <!-- < > brackets -->
+  <path d="M150 196 L84 276 L150 356" fill="none" stroke="#6cb6ff" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M362 196 L428 276 L362 356" fill="none" stroke="#8ddb8c" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- beamed eighth notes -->
+  <g fill="url(#note)">
+    <path d="M214 170 L320 148 L320 182 L234 200 L234 328 C234 352 212 372 186 372 C164 372 150 358 150 340 C150 318 172 302 196 302 C202 302 208 303 214 305 Z"/>
+    <path d="M300 152 L320 148 L320 304 C320 328 298 348 272 348 C250 348 236 334 236 316 C236 294 258 278 282 278 C288 278 294 279 300 281 Z"/>
+  </g>
+</svg>

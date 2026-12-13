@@ -1,0 +1,59 @@
+# Codec
+
+**A free, ad-free music player for Linux, themed like a code editor.**
+No ads, no subscription, and full songs only.
+
+![Codec](docs/screenshot.png)
+
+Codec is a native Rust + WebKitGTK 6 app (about 1.4 MB). Its UI is laid out like an editor: an activity bar, an explorer sidebar, tabs for every view, a command palette (`Ctrl+P`) and a status bar. Its colors follow the SYNTAX palette in `~/.config/heat/palette.css` when that file exists.
+
+## What it plays
+
+| Source | What you get |
+|---|---|
+| **Your files** | Everything in `~/Music` (MP3, FLAC, M4A, OGG, Opus, WAV) at full length, with tags and cover art |
+| **Internet Archive** | Free full-length netlabel albums under Creative Commons, plus live concerts from bands that allow taping |
+| **Live radio** | Over 50,000 free stations from [radio-browser.info](https://www.radio-browser.info), which you can save with ★ |
+| **Song catalog** | Every song by any artist (from the iTunes Search API), for building playlists |
+
+**Full songs only:** catalog songs never play as 30-second clips. A catalog entry plays **your own copy** of that song when it's in your library, and stays greyed out ("not owned") until you add the file. Buy or download songs (Bandcamp, iTunes, Qobuz, CDs…) into `~/Music` and they appear in your playlists in full automatically.
+
+## Features
+
+- **Accounts:** local accounts with Argon2id-hashed passwords. Each account has its own playlists and saved stations, plus "stay signed in".
+- **Playlists:** create, rename, reorder by dragging, drag tracks onto a playlist in the sidebar, export to JSON.
+- **⚡ Playlist from artists:** type a few artist names and Codec builds one playlist with every song by them. On an account's first sign-in it builds **"First playlist"** (Laufey + beabadoobee).
+- **Artist pages:** your full songs, the discography, and radio stations that fit the style.
+- **Media keys:** play/pause/next/previous work through MPRIS (`playerctl`) with track metadata.
+- **Queue, shuffle, repeat, search across every source, featured artists.**
+
+## Install (Arch / CachyOS)
+
+```sh
+sudo pacman -S --needed rust webkitgtk-6.0 gst-plugins-good gst-plugins-bad gst-libav librsvg
+git clone https://github.com/Preston123451/Codec && cd Codec
+./install.sh          # → ~/.local/bin/codec-player + launcher entry + icon
+```
+
+Or download `codec-player` from [Releases](../../releases). It needs `webkitgtk-6.0` and the GStreamer plugins above.
+
+## Shortcuts
+
+| Key | Action |
+|---|---|
+| `Ctrl+P` | command palette (`>` for commands) |
+| `Ctrl+L` | search everything |
+| `Space` | play / pause |
+| `Ctrl+←` / `Ctrl+→` | previous / next |
+| `Ctrl+N` / `Ctrl+Shift+N` | new playlist / playlist from artists |
+| `Ctrl+W`, `Ctrl+Tab` | close / switch tab |
+| `M` | mute |
+
+## Data
+
+- Accounts and playlists: `~/.local/share/codec/accounts/<user>/`
+- Music folders: `~/.config/codec/folders.txt` (default `~/Music`)
+
+## License
+
+MIT

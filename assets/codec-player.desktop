@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Codec
+GenericName=Music Player
+Comment=Free, ad-free, code-themed music player
+Exec=codec-player
+Icon=codec-player
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;audio;player;radio;playlist;
+StartupNotify=true
+StartupWMClass=dev.codec.Player
