@@ -172,6 +172,7 @@ header { padding: 8px 14px; border-bottom: 1px solid var(--line); background: va
       <div class="kv"><span>downloaded</span><span id="mDl"></span></div>
       <div class="kv"><span>phone storage</span><span id="mSt"></span></div>
       <label style="display:flex;align-items:center;gap:10px;font-size:14px;padding:4px 0"><input type="checkbox" id="autoDl" style="width:20px;height:20px;accent-color:#8ddb8c"> auto-download new songs</label>
+      <div class="kv"><span>app version</span><span id="mVer"></span></div>
       <div class="kv"><span>last update check</span><span id="mChk">—</span></div>
       <button class="btn" id="refresh">↻ refresh library</button>
       <button class="btn" id="signout">disconnect (keeps downloads)</button>
@@ -191,6 +192,7 @@ const mb = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + '
 function toast(msg) { const t = el('div', 'toast', msg); document.body.append(t); setTimeout(() => t.remove(), 2600); }
 const audio = $('#audio');
 const CFG = JSON.parse(localStorage.getItem('codec.cfg') || '{}');   // { server, token, name }
+const APP_VERSION = '2026-12-13.3';   // bump on every change: shown in ⋯ so you can tell the phone updated
 const saveCfg = () => localStorage.setItem('codec.cfg', JSON.stringify(CFG));
 
 // ── IndexedDB: downloaded songs (audio + cover blobs) and cached library ──
@@ -611,7 +613,20 @@ async function start() {
   }
 }
 (async () => {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+  $('#mVer').textContent = APP_VERSION;
+  if ('serviceWorker' in navigator) {
+    // a new version of the app took over: reload once so it shows (not mid-song)
+    const hadSW = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadSW || sessionStorage.getItem('codec.reloaded')) return;
+      sessionStorage.setItem('codec.reloaded', '1');
+      if (audio.paused) location.reload(); else toast('Codec updated — reopen the app to see what\'s new');
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+      reg.update().catch(() => { });
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => { }); });
+    }).catch(() => { });
+  }
   await openDB();
   if (!CFG.token) {
     // offline with downloads but disconnected: still allow playing downloads
