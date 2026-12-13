@@ -55,6 +55,7 @@ header { padding: 8px 14px; border-bottom: 1px solid var(--line); background: va
 .bar2 .grow { flex: 1; }
 .bar2 #info { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar2 .btn { white-space: nowrap; flex: none; padding: 0 10px; }
+@media (max-width: 440px) { .bar2 #info { display: none; } }   /* the ⋯ menu shows the download count */
 #list { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .row { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--line); }
 .row:active { background: rgba(108,182,255,.08); }
@@ -131,7 +132,7 @@ header { padding: 8px 14px; border-bottom: 1px solid var(--line); background: va
       <div data-m="offline">downloaded</div><div data-m="library">library</div><div data-m="artists">artists</div><div data-m="new">recently added</div>
     </div>
   </header>
-  <div class="bar2"><span id="info"></span><span class="grow"></span><button id="loopTab" class="btn sm loop" data-loop="">loop</button><button id="dlAll" class="btn sm">↓ download all</button><button id="addBtn" class="btn sm pri">+ add</button></div>
+  <div class="bar2"><span id="info"></span><span class="grow"></span><button id="shufTab" class="btn sm loop">shuffle</button><button id="loopTab" class="btn sm loop" data-loop="">loop</button><button id="dlAll" class="btn sm">↓ all</button><button id="addBtn" class="btn sm pri">+ add</button></div>
   <div id="list"></div>
   <div id="player">
     <div class="np">
@@ -358,11 +359,13 @@ function render() {
   $('#dlAll').onclick = () => downloadMany(list.filter(t => !DL.has(t.p)));
   CUR_LIST = list;
   const lt = $('#loopTab'); lt.dataset.loop = 'tab:' + MODE; lt.style.display = MODE !== 'artists' && list.some(playable) ? '' : 'none';
+  const st = $('#shufTab'); st.style.display = lt.style.display; st.innerHTML = ICON_SHUF + 'shuffle';
+  st.onclick = () => shufflePlay(list, 'tab:' + MODE);
   lt.onclick = () => toggleLoopCtx('tab:' + MODE, list, MODE === 'offline' ? 'downloads' : MODE === 'new' ? 'recently added' : 'library');
   renderModes();
   if (!list.length) {
     L.append(el('div', 'empty', MODE === 'offline'
-      ? 'No downloads yet.\nOpen “library” while connected and tap ↓ on songs (or “download all”) to keep them on this phone.'
+      ? 'No downloads yet.\nOpen “library” while connected and tap ↓ on songs (or “↓ all”) to keep them on this phone.'
       : ONLINE ? 'The library is empty.\nTap “+ add” to add songs you own.' : 'Offline — showing the last library I saw.\nConnect Tailscale to refresh.'));
     return;
   }
@@ -371,7 +374,7 @@ function render() {
     for (const t of list) { if (!by.has(t.artist)) by.set(t.artist, []); by.get(t.artist).push(t); }
     for (const [artist, ts] of by) {
       const g = el('div', 'group'); g.append(el('span', null, `// ${artist} (${ts.length})`), el('span', 'grow'));
-      g.append(loopBtn('artist:' + artist, () => ts, artist));
+      g.append(shufBtn('artist:' + artist, ts), loopBtn('artist:' + artist, () => ts, artist));
       if (ONLINE && ts.some(t => !DL.has(t.p))) { const b = el('button', 'btn sm', '↓ all'); b.onclick = () => downloadMany(ts.filter(t => !DL.has(t.p))); g.append(b); }
       L.append(g);
       ts.forEach((t, i) => L.append(songRow(t, ts, i, 'artist:' + artist)));
@@ -462,6 +465,17 @@ function toggleLoopCtx(ctx, list, label) {
     playList(q, SHUF ? Math.floor(Math.random() * q.length) : 0, ctx);
   }
   REPEAT = 'all'; saveModes(); toast(`looping ${label}`);
+}
+// shuffle-play a list, like the PC's "shuffle" buttons: turns shuffle on, starts on a random song
+function shufflePlay(list, ctx) {
+  const q = list.filter(playable); if (!q.length) return toast('nothing playable here');
+  if (!SHUF) { SHUF = true; saveModes(); }
+  playList(q, Math.floor(Math.random() * q.length), ctx);
+}
+function shufBtn(ctx, list) {
+  const b = el('button', 'btn sm loop'); b.innerHTML = ICON_SHUF + 'shuffle';
+  b.onclick = () => shufflePlay(list, ctx);
+  return b;
 }
 function loopBtn(ctx, getList, label) {
   const b = el('button', 'btn sm loop'); b.dataset.loop = ctx; b.innerHTML = ICON_LOOP + 'loop';
