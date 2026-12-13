@@ -53,6 +53,8 @@ header { padding: 8px 14px; border-bottom: 1px solid var(--line); background: va
 .tabs div.on { color: var(--deep); background: var(--cool); font-weight: 700; }
 .bar2 { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--dim); }
 .bar2 .grow { flex: 1; }
+.bar2 #info { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar2 .btn { white-space: nowrap; flex: none; padding: 0 10px; }
 #list { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .row { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--line); }
 .row:active { background: rgba(108,182,255,.08); }
@@ -81,6 +83,12 @@ header { padding: 8px 14px; border-bottom: 1px solid var(--line); background: va
 .pbar { flex: 1; height: 24px; display: flex; align-items: center; }
 .pbar .tr { width: 100%; height: 4px; border-radius: 2px; background: var(--line2); overflow: hidden; }
 .pbar .fl { height: 100%; width: 0; background: var(--cool); }
+.mb { width: 36px; height: 32px; border: 0; background: none; color: var(--dim); display: grid; place-items: center; position: relative; flex: none; border-radius: 8px; }
+.mb svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.mb.on { color: var(--cool); background: rgba(141,219,140,.1); }
+.mb .one { position: absolute; right: 4px; top: 2px; font-size: 9px; font-weight: 800; }
+.btn.loop svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.btn.loop.on { color: var(--cool); border-color: rgba(141,219,140,.5); background: rgba(141,219,140,.1); }
 
 /* sheets */
 .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: flex-end; z-index: 10; }
@@ -123,7 +131,7 @@ header { padding: 8px 14px; border-bottom: 1px solid var(--line); background: va
       <div data-m="offline">downloaded</div><div data-m="library">library</div><div data-m="artists">artists</div><div data-m="new">recently added</div>
     </div>
   </header>
-  <div class="bar2"><span id="info"></span><span class="grow"></span><button id="dlAll" class="btn sm">↓ download all</button><button id="addBtn" class="btn sm pri">+ add</button></div>
+  <div class="bar2"><span id="info"></span><span class="grow"></span><button id="loopTab" class="btn sm loop" data-loop="">loop</button><button id="dlAll" class="btn sm">↓ download all</button><button id="addBtn" class="btn sm pri">+ add</button></div>
   <div id="list"></div>
   <div id="player">
     <div class="np">
@@ -135,7 +143,7 @@ header { padding: 8px 14px; border-bottom: 1px solid var(--line); background: va
         <button class="pb" id="next" aria-label="next"><svg viewBox="0 0 24 24"><path d="M5 5.5v13a.7.7 0 0 0 1.1.6l9.4-6.5a.7.7 0 0 0 0-1.2L6.1 4.9A.7.7 0 0 0 5 5.5z"/><rect x="17" y="5" width="2.5" height="14" rx="1"/></svg></button>
       </div>
     </div>
-    <div class="prog"><span id="cur">0:00</span><div class="pbar" id="pbar"><div class="tr"><div class="fl" id="fill"></div></div></div><span id="dur">0:00</span></div>
+    <div class="prog"><button class="mb" id="shuf" aria-label="shuffle"></button><span id="cur">0:00</span><div class="pbar" id="pbar"><div class="tr"><div class="fl" id="fill"></div></div></div><span id="dur">0:00</span><button class="mb" id="loop1" aria-label="loop this song"></button></div>
   </div>
 </div>
 
@@ -215,6 +223,8 @@ async function listDownloadedMeta() {
 
 // ── state ──
 let LIB = [], DL = new Map(), ONLINE = false, MODE = 'library', QUEUE = [], POS = -1, objUrl = null;
+// shuffle + loop, like the PC: REPEAT is 'off' | 'all' (loop the list in CTX) | 'one' (loop this song)
+let SHUF = !!CFG.shuffle, REPEAT = CFG.repeat === 'one' ? 'one' : 'off', BASE = [], CTX = null;
 const coverUrls = new Map();
 const api = (path, opts = {}) => fetch(CFG.server + path, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + CFG.token } });
 const streamUrl = t => `${CFG.server}/api/file?p=${encodeURIComponent(t.p)}&t=${CFG.token}`;
@@ -307,7 +317,8 @@ const ICON_DL = '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14
 const ICON_OK = '<svg viewBox="0 0 24 24"><path d="M5 12l4 4 10-10"/></svg>';
 const downloading = new Map();
 
-function songRow(t, list, i) {
+let CUR_LIST = null;
+function songRow(t, list, i, ctx) {
   const r = el('div', 'row' + (QUEUE[POS]?.p === t.p ? ' playing' : '') + (playable(t) ? '' : ' na'));
   r.dataset.p = t.p;
   const a = el('div', 'art', '♪'); setCover(a, t);
@@ -315,7 +326,7 @@ function songRow(t, list, i) {
   const b = el('button', 'dl'); updateDlBtn(b, t);
   b.onclick = e => { e.stopPropagation(); DL.has(t.p) ? removeDownload(t) : download(t); };
   r.append(a, x, el('div', 'cmt', fmt(t.duration)), b);
-  r.onclick = () => { if (!playable(t)) return toast('offline — download songs while connected'); playList(list, i); };
+  r.onclick = () => { if (!playable(t)) return toast('offline — download songs while connected'); playList(list, i, ctx); };
   return r;
 }
 function updateDlBtn(b, t) {
@@ -334,6 +345,7 @@ async function setCover(a, t) {
   }
 }
 function render() {
+  CUR_LIST = null;
   document.querySelectorAll('.tabs div').forEach(d => d.classList.toggle('on', d.dataset.m === MODE));
   const L = $('#list'); L.replaceChildren();
   let list;
@@ -344,6 +356,10 @@ function render() {
   $('#info').textContent = `${DL.size} downloaded · ${mb(total)}`;
   $('#dlAll').style.display = ONLINE && MODE !== 'offline' && list.some(t => !DL.has(t.p)) ? '' : 'none';
   $('#dlAll').onclick = () => downloadMany(list.filter(t => !DL.has(t.p)));
+  CUR_LIST = list;
+  const lt = $('#loopTab'); lt.dataset.loop = 'tab:' + MODE; lt.style.display = MODE !== 'artists' && list.some(playable) ? '' : 'none';
+  lt.onclick = () => toggleLoopCtx('tab:' + MODE, list, MODE === 'offline' ? 'downloads' : MODE === 'new' ? 'recently added' : 'library');
+  renderModes();
   if (!list.length) {
     L.append(el('div', 'empty', MODE === 'offline'
       ? 'No downloads yet.\nOpen “library” while connected and tap ↓ on songs (or “download all”) to keep them on this phone.'
@@ -355,11 +371,12 @@ function render() {
     for (const t of list) { if (!by.has(t.artist)) by.set(t.artist, []); by.get(t.artist).push(t); }
     for (const [artist, ts] of by) {
       const g = el('div', 'group'); g.append(el('span', null, `// ${artist} (${ts.length})`), el('span', 'grow'));
+      g.append(loopBtn('artist:' + artist, () => ts, artist));
       if (ONLINE && ts.some(t => !DL.has(t.p))) { const b = el('button', 'btn sm', '↓ all'); b.onclick = () => downloadMany(ts.filter(t => !DL.has(t.p))); g.append(b); }
       L.append(g);
-      ts.forEach((t, i) => L.append(songRow(t, ts, i)));
+      ts.forEach((t, i) => L.append(songRow(t, ts, i, 'artist:' + artist)));
     }
-  } else list.forEach((t, i) => L.append(songRow(t, list, i)));
+  } else list.forEach((t, i) => L.append(songRow(t, list, i, 'tab:' + MODE)));
 }
 function refreshRow(p) {
   const r = document.querySelector(`.row[data-p="${CSS.escape(p)}"]`);
@@ -409,7 +426,60 @@ async function removeDownload(t) {
 // ── player ──
 const PLAY = 'M7 4.5v15a.8.8 0 0 0 1.2.7l12-7.5a.8.8 0 0 0 0-1.4l-12-7.5A.8.8 0 0 0 7 4.5z';
 const PAUSE = 'M6 4h4v16H6zM14 4h4v16h-4z';
-function playList(list, i) { QUEUE = list.filter(playable); POS = Math.max(0, QUEUE.indexOf(list[i])); startTrack(); }
+const ICON_SHUF = '<svg viewBox="0 0 24 24"><path d="M3 7h3c4 0 6 10 10 10h5M3 17h3c1.7 0 3-1.5 4.2-3.3M13.8 10.3C15 8.5 16.3 7 18 7h3M18 4l3 3-3 3M18 14l3 3-3 3"/></svg>';
+const ICON_LOOP = '<svg viewBox="0 0 24 24"><path d="M17 2l3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12"/><path d="M7 22l-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/></svg>';
+function shuffled(a) {
+  a = a.slice();
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+function playList(list, i, ctx = null) {
+  const q = list.filter(playable); if (!q.length) return;
+  const idx = Math.max(0, q.indexOf(list[i]));
+  BASE = q.slice(); CTX = ctx;
+  if (SHUF) { QUEUE = [q[idx], ...shuffled(q.filter((_, k) => k !== idx))]; POS = 0; }
+  else { QUEUE = q; POS = idx; }
+  startTrack(); renderModes();
+}
+function saveModes() { CFG.shuffle = SHUF; CFG.repeat = REPEAT; saveCfg(); renderModes(); }
+function setShuffle(on) {
+  SHUF = on;
+  const cur = QUEUE[POS];
+  if (cur && QUEUE.length > 1) {
+    if (on) { QUEUE = [cur, ...shuffled(QUEUE.filter((_, k) => k !== POS))]; POS = 0; }
+    else { QUEUE = BASE.slice(); POS = Math.max(0, QUEUE.findIndex(t => t.p === cur.p)); }
+  }
+  saveModes(); toast(on ? 'shuffle on' : 'shuffle off');
+}
+// loop the song that's playing (button beside the progress bar)
+function toggleLoopOne() { REPEAT = REPEAT === 'one' ? 'off' : 'one'; saveModes(); toast(REPEAT === 'one' ? 'looping this song' : 'loop off'); }
+// loop a whole list (a tab or an artist): starts it if it isn't what's playing
+const loopingCtx = ctx => REPEAT === 'all' && CTX === ctx;
+function toggleLoopCtx(ctx, list, label) {
+  if (loopingCtx(ctx)) { REPEAT = 'off'; saveModes(); return toast('loop off'); }
+  if (CTX !== ctx || !QUEUE.length) {
+    const q = list.filter(playable); if (!q.length) return toast('nothing playable here');
+    playList(q, SHUF ? Math.floor(Math.random() * q.length) : 0, ctx);
+  }
+  REPEAT = 'all'; saveModes(); toast(`looping ${label}`);
+}
+function loopBtn(ctx, getList, label) {
+  const b = el('button', 'btn sm loop'); b.dataset.loop = ctx; b.innerHTML = ICON_LOOP + 'loop';
+  b.onclick = () => toggleLoopCtx(ctx, getList(), label);
+  b.classList.toggle('on', loopingCtx(ctx));
+  return b;
+}
+function renderModes() {
+  const s = $('#shuf'); s.innerHTML = ICON_SHUF; s.classList.toggle('on', SHUF); s.setAttribute('aria-pressed', SHUF);
+  const l = $('#loop1'); l.innerHTML = ICON_LOOP + (REPEAT === 'one' ? '<span class="one">1</span>' : ''); l.classList.toggle('on', REPEAT === 'one'); l.setAttribute('aria-pressed', REPEAT === 'one');
+  document.querySelectorAll('[data-loop]').forEach(b => {
+    b.classList.toggle('on', loopingCtx(b.dataset.loop));
+    if (b.id === 'loopTab') b.innerHTML = ICON_LOOP + 'loop';
+  });
+}
+$('#shuf').onclick = () => setShuffle(!SHUF);
+$('#loop1').onclick = toggleLoopOne;
+renderModes();
 async function startTrack() {
   const t = QUEUE[POS]; if (!t) return;
   if (objUrl) { URL.revokeObjectURL(objUrl); objUrl = null; }
@@ -426,22 +496,39 @@ async function startTrack() {
   }
   document.querySelectorAll('.row').forEach(r => r.classList.toggle('playing', r.dataset.p === t.p));
 }
-const next = () => { if (POS + 1 < QUEUE.length) { POS++; startTrack(); } };
-const prev = () => { if (audio.currentTime > 3) audio.currentTime = 0; else if (POS > 0) { POS--; startTrack(); } };
+// auto = the song ended by itself (loop-one repeats it; at the end of the list only loop-all wraps)
+function next(auto = false) {
+  if (!QUEUE.length) return;
+  if (auto === true && REPEAT === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); return; }
+  if (POS + 1 < QUEUE.length) POS++;
+  else if (REPEAT === 'all' || auto !== true) {
+    if (REPEAT !== 'all' && QUEUE.length === 1) return;
+    POS = 0;
+    if (SHUF) QUEUE = shuffled(QUEUE);
+  } else { audio.pause(); return; }
+  startTrack();
+}
+function prev() {
+  if (!QUEUE.length) return;
+  if (audio.currentTime > 3) { audio.currentTime = 0; return; }
+  POS = POS > 0 ? POS - 1 : (REPEAT === 'all' ? QUEUE.length - 1 : 0);
+  startTrack();
+}
 $('#play').onclick = () => {
-  if (!QUEUE.length) { const l = (MODE === 'offline' ? [...DL.values()] : allTracks()).filter(playable); if (l.length) playList(l, 0); return; }
+  if (!QUEUE.length) { const l = (MODE === 'offline' ? [...DL.values()] : allTracks()).filter(playable); if (l.length) playList(l, SHUF ? Math.floor(Math.random() * l.length) : 0, 'tab:' + (MODE === 'offline' ? 'offline' : 'library')); return; }
   audio.paused ? audio.play() : audio.pause();
 };
-$('#next').onclick = next; $('#prev').onclick = prev;
-audio.onended = next;
-audio.onerror = () => { if (QUEUE[POS]) { toast(`can't play ${QUEUE[POS].title}`); setTimeout(next, 800); } };
+$('#next').onclick = () => next(); $('#prev').onclick = prev;
+audio.onended = () => next(true);
+// skip a broken song without looping it forever
+audio.onerror = () => { if (QUEUE[POS]) { toast(`can't play ${QUEUE[POS].title}`); setTimeout(() => { if (POS + 1 < QUEUE.length) { POS++; startTrack(); } }, 800); } };
 audio.onplay = audio.onpause = () => $('#playIco').setAttribute('d', audio.paused ? PLAY : PAUSE);
 audio.ontimeupdate = () => { $('#cur').textContent = fmt(audio.currentTime); $('#dur').textContent = fmt(audio.duration); $('#fill').style.width = (audio.duration ? audio.currentTime / audio.duration * 100 : 0) + '%'; };
 $('#pbar').onclick = e => { const r = e.currentTarget.getBoundingClientRect(); if (audio.duration) audio.currentTime = (e.clientX - r.left) / r.width * audio.duration; };
 if ('mediaSession' in navigator) {
   const m = navigator.mediaSession;
   m.setActionHandler('play', () => audio.play()); m.setActionHandler('pause', () => audio.pause());
-  m.setActionHandler('nexttrack', next); m.setActionHandler('previoustrack', prev);
+  m.setActionHandler('nexttrack', () => next()); m.setActionHandler('previoustrack', prev);
   try { m.setActionHandler('seekto', d => audio.currentTime = d.seekTime); } catch (e) { }
 }
 
