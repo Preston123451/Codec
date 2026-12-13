@@ -15,6 +15,8 @@ use std::{
 };
 use webkit6::{prelude::*, NetworkSession, URISchemeRequest, WebContext, WebView};
 
+mod share;
+
 const APP_ID: &str = "dev.codec.Player";
 const AUDIO_EXT: &[&str] = &["mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "wav", "webm", "alac", "aiff", "aif"];
 
@@ -136,7 +138,30 @@ fn folders_file() -> PathBuf {
     config_dir().join("folders.txt")
 }
 
+/// Codec's own shared library: music any account imports is copied here.
+/// Files are made read-only and the app has no delete action.
+fn library_dir() -> PathBuf {
+    data_dir().join("library")
+}
+fn added_log() -> PathBuf {
+    library_dir().join(".codec-added.jsonl")
+}
+
+/// Shared library first, then the user's linked folders.
 fn music_folders() -> Vec<PathBuf> {
+    let _ = fs::create_dir_all(library_dir());
+    let mut out = vec![library_dir()];
+    for f in user_folders() {
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out.retain(|p| p.is_dir());
+    out
+}
+
+/// Extra folders linked in Settings (default: ~/Music).
+fn user_folders() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = fs::read_to_string(folders_file())
         .unwrap_or_default()
         .lines()
@@ -156,7 +181,8 @@ fn music_folders() -> Vec<PathBuf> {
 
 fn save_folders(folders: &[PathBuf]) {
     let _ = fs::create_dir_all(config_dir());
-    let txt: String = folders.iter().map(|p| format!("{}\n", p.display())).collect();
+    let lib = library_dir();
+    let txt: String = folders.iter().filter(|p| **p != lib).map(|p| format!("{}\n", p.display())).collect();
     let _ = fs::write(folders_file(), txt);
 }
 
@@ -195,7 +221,18 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn added_by_map() -> std::collections::HashMap<String, (String, String)> {
+    fs::read_to_string(added_log())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|v| Some((v["file"].as_str()?.to_string(), (v["by"].as_str()?.to_string(), v["at"].as_str().unwrap_or("").to_string()))))
+        .collect()
+}
+
 fn scan_library() -> String {
+    let added = added_by_map();
+    let lib = library_dir();
     let mut files = Vec::new();
     for f in music_folders() {
         walk(&f, 0, &mut files);
@@ -228,7 +265,12 @@ fn scan_library() -> String {
                 }
             }
             let path = p.to_string_lossy().to_string();
+            let rel = p.strip_prefix(&lib).ok().map(|r| r.to_string_lossy().to_string());
+            let (added_by, added_at) = rel.as_ref().and_then(|r| added.get(r).cloned()).unwrap_or_default();
             json!({
+                "shared": rel.is_some(),
+                "addedBy": added_by,
+                "addedAt": added_at,
                 "id": format!("local:{path}"),
                 "kind": "local",
                 "title": title.unwrap_or(stem),
@@ -244,6 +286,105 @@ fn scan_library() -> String {
         .collect();
     let folders: Vec<String> = music_folders().iter().map(|p| p.display().to_string()).collect();
     json!({ "folders": folders, "tracks": tracks }).to_string()
+}
+
+// ───────────────────────── import into shared library ─────────────────────────
+
+fn safe_name(s: &str) -> String {
+    let t: String = s
+        .chars()
+        .map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c })
+        .collect();
+    let t = t.trim().trim_start_matches('.').trim();
+    let t: String = t.chars().take(120).collect();
+    if t.is_empty() { "Unknown".into() } else { t }
+}
+
+/// Copy audio files (or whole folders) into the shared library as
+/// Artist/Album/file. Returns (added, already-there, failed).
+fn import_paths(paths: Vec<PathBuf>, user: String) -> (usize, usize, usize) {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let lib = library_dir();
+    let lib_real = lib.canonicalize().unwrap_or(lib.clone());
+    let mut files = Vec::new();
+    for p in paths {
+        if p.is_dir() {
+            walk(&p, 0, &mut files);
+        } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| AUDIO_EXT.contains(&x.to_ascii_lowercase().as_str())) {
+            files.push(p);
+        }
+    }
+    let (mut added, mut skipped, mut failed) = (0, 0, 0);
+    let now = glib::DateTime::now_utc().ok().and_then(|d| d.format_iso8601().ok()).map(|s| s.to_string()).unwrap_or_default();
+    let mut log = fs::OpenOptions::new().create(true).append(true).open(added_log()).ok();
+    for src in files {
+        if src.canonicalize().map(|r| r.starts_with(&lib_real)).unwrap_or(false) {
+            skipped += 1;
+            continue;
+        }
+        let (mut artist, mut album) = (None, None);
+        if let Ok(tf) = lofty::read_from_path(&src) {
+            if let Some(tag) = tf.primary_tag().or_else(|| tf.first_tag()) {
+                artist = tag.artist().map(|s| s.to_string());
+                album = tag.album().map(|s| s.to_string());
+            }
+        }
+        let artist = safe_name(&artist.unwrap_or_else(|| "Unknown Artist".into()));
+        let album = safe_name(&album.unwrap_or_else(|| "Singles".into()));
+        let fname = safe_name(&src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+        let dir = lib.join(&artist).join(&album);
+        if fs::create_dir_all(&dir).is_err() {
+            failed += 1;
+            continue;
+        }
+        let src_len = fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+        let mut dest = dir.join(&fname);
+        let mut n = 2;
+        let mut duplicate = false;
+        while dest.exists() {
+            if fs::metadata(&dest).map(|m| m.len()).unwrap_or(1) == src_len {
+                duplicate = true;
+                break;
+            }
+            let stem = Path::new(&fname).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let ext = Path::new(&fname).extension().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            dest = dir.join(format!("{stem} ({n}).{ext}"));
+            n += 1;
+        }
+        if duplicate {
+            skipped += 1;
+            continue;
+        }
+        match fs::copy(&src, &dest) {
+            Ok(_) => {
+                let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o444));
+                if let (Some(l), Ok(rel)) = (log.as_mut(), dest.strip_prefix(&lib)) {
+                    let _ = writeln!(l, "{}", json!({ "file": rel.to_string_lossy(), "by": user, "at": now, "from": src.file_name().map(|n| n.to_string_lossy().to_string()) }));
+                }
+                added += 1;
+            }
+            Err(_) => {
+                let _ = fs::remove_file(&dest);
+                failed += 1;
+            }
+        }
+    }
+    (added, skipped, failed)
+}
+
+fn start_import(view: &WebView, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let user = current_display_name().unwrap_or_else(|| "unknown".into());
+    js_call(view, "codecImporting", &json!(paths.len()));
+    let view = view.clone();
+    glib::spawn_future_local(async move {
+        let (a, s, f) = gio::spawn_blocking(move || import_paths(paths, user)).await.unwrap_or((0, 0, 0));
+        *LIBRARY_CACHE.lock().unwrap() = None;
+        js_call(&view, "codecImported", &json!({ "added": a, "skipped": s, "failed": f }));
+    });
 }
 
 fn cover_bytes(path: &Path) -> Option<(Vec<u8>, String)> {
@@ -329,6 +470,8 @@ fn handle_scheme(req: &URISchemeRequest) {
         "/app.js" => respond(req, APP_JS.as_bytes().to_vec(), "text/javascript"),
         "/theme.css" => respond(req, theme_css().into_bytes(), "text/css"),
         "/icon.svg" => respond(req, include_bytes!("../assets/codec.svg").to_vec(), "image/svg+xml"),
+        "/share" => respond(req, share::status().to_string().into_bytes(), "application/json"),
+        "/libversion" => respond(req, share::LIB_VERSION.load(std::sync::atomic::Ordering::Relaxed).to_string().into_bytes(), "text/plain"),
         "/auth" => {
             let j = json!({ "user": current_display_name(), "accounts": list_accounts() });
             respond(req, j.to_string().into_bytes(), "application/json")
@@ -401,7 +544,7 @@ fn handle_message(view: &WebView, window: &gtk4::ApplicationWindow, msg: &str) {
             let view = view.clone();
             dialog.select_folder(Some(window), gio::Cancellable::NONE, move |res| {
                 if let Some(path) = res.ok().and_then(|f| f.path()) {
-                    let mut f = music_folders();
+                    let mut f = user_folders();
                     if !f.contains(&path) {
                         f.push(path);
                     }
@@ -410,13 +553,62 @@ fn handle_message(view: &WebView, window: &gtk4::ApplicationWindow, msg: &str) {
                 }
             });
         }
+        "importFiles" => {
+            if CURRENT_USER.lock().unwrap().is_none() {
+                return;
+            }
+            let filter = gtk4::FileFilter::new();
+            filter.set_name(Some("Audio"));
+            filter.add_mime_type("audio/*");
+            for e in AUDIO_EXT {
+                filter.add_suffix(e);
+            }
+            let filters = gio::ListStore::new::<gtk4::FileFilter>();
+            filters.append(&filter);
+            let dialog = gtk4::FileDialog::builder().title("Add music to the Codec library").modal(true).filters(&filters).build();
+            let view = view.clone();
+            dialog.open_multiple(Some(window), gio::Cancellable::NONE, move |res| {
+                if let Ok(model) = res {
+                    let paths: Vec<PathBuf> = (0..model.n_items())
+                        .filter_map(|i| model.item(i).and_downcast::<gio::File>().and_then(|f| f.path()))
+                        .collect();
+                    start_import(&view, paths);
+                }
+            });
+        }
+        // test-only: import explicit paths (enabled only when CODEC_TEST_JS is set)
+        "testImport" if std::env::var_os("CODEC_TEST_JS").is_some() => {
+            let paths = v["paths"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(PathBuf::from)).collect()).unwrap_or_default();
+            start_import(view, paths);
+        }
+        "importFolder" => {
+            if CURRENT_USER.lock().unwrap().is_none() {
+                return;
+            }
+            let dialog = gtk4::FileDialog::builder().title("Add a folder of music to the Codec library").modal(true).build();
+            let view = view.clone();
+            dialog.select_folder(Some(window), gio::Cancellable::NONE, move |res| {
+                if let Some(path) = res.ok().and_then(|f| f.path()) {
+                    start_import(&view, vec![path]);
+                }
+            });
+        }
         "removeFolder" => {
             if let Some(p) = v["path"].as_str() {
-                let mut f = music_folders();
+                let mut f = user_folders();
                 f.retain(|x| x != Path::new(p));
                 save_folders(&f);
                 js_call(view, "codecFoldersChanged", &json!(true));
             }
+        }
+        "shareSet" => {
+            let on = v["enabled"].as_bool().unwrap_or(false);
+            let r = share::set_enabled(on);
+            js_call(view, "codecShareChanged", &json!({ "ok": r.is_ok(), "error": r.err() }));
+        }
+        "shareNewPin" => {
+            share::new_pin();
+            js_call(view, "codecShareChanged", &json!({ "ok": true }));
         }
         "openExternal" => {
             if let Some(u) = v["url"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
@@ -458,6 +650,7 @@ fn build_ui(app: &gtk4::Application) {
     }
     let _ = fs::create_dir_all(data_dir());
     restore_session();
+    share::autostart();
     let cache = glib::user_cache_dir().join("codec");
     let _ = fs::create_dir_all(&cache);
 
@@ -585,7 +778,9 @@ fn main() -> glib::ExitCode {
     }
     glib::set_application_name("Codec");
     glib::set_prgname(Some("codec-player"));
-    let app = gtk4::Application::builder().application_id(APP_ID).build();
+    // CODEC_APP_ID lets a test instance run beside the user's own window.
+    let app_id = std::env::var("CODEC_APP_ID").unwrap_or_else(|_| APP_ID.to_string());
+    let app = gtk4::Application::builder().application_id(app_id.as_str()).build();
     app.connect_activate(build_ui);
     app.run_with_args::<&str>(&[])
 }

@@ -1,0 +1,462 @@
+// Home sharing: a small HTTP server on the home network so other devices
+// (a family PC, an iPhone) can listen to the Codec library in a browser and
+// add music to it. Household PIN required, home-network addresses only,
+// and there is no way to delete anything.
+
+use crate::{config_dir, cover_bytes, data_dir, import_paths, inside_music_folders, safe_name, scan_library, AUDIO_EXT, LIBRARY_CACHE};
+use password_hash::rand_core::{OsRng, RngCore};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{Read, Seek, SeekFrom},
+    net::IpAddr,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+const REMOTE_HTML: &str = include_str!("../ui/remote.html");
+const ICON: &[u8] = include_bytes!("../assets/codec.svg");
+const MAX_UPLOAD: u64 = 1 << 30; // 1 GiB per file
+
+/// Bumped whenever the library changes from a remote upload; the desktop UI polls it.
+pub static LIB_VERSION: AtomicU64 = AtomicU64::new(0);
+static SERVER: Mutex<Option<Arc<Server>>> = Mutex::new(None);
+static TOKENS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(load_tokens()));
+static FAILS: LazyLock<Mutex<HashMap<IpAddr, (u32, Instant)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+// ───────────────────────── config ─────────────────────────
+
+fn config_file() -> PathBuf {
+    config_dir().join("sharing.json")
+}
+fn tokens_file() -> PathBuf {
+    data_dir().join("sharing-tokens.json")
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut b = vec![0u8; bytes];
+    OsRng.fill_bytes(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+fn random_pin() -> String {
+    format!("{:06}", OsRng.next_u32() % 1_000_000)
+}
+
+pub fn config() -> Value {
+    let mut c: Value = fs::read_to_string(config_file())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({}));
+    let mut dirty = false;
+    if !c["pin"].is_string() {
+        c["pin"] = json!(random_pin());
+        dirty = true;
+    }
+    if !c["port"].is_u64() {
+        c["port"] = json!(7790);
+        dirty = true;
+    }
+    if !c["enabled"].is_boolean() {
+        c["enabled"] = json!(false);
+        dirty = true;
+    }
+    if dirty {
+        save_config(&c);
+    }
+    c
+}
+
+fn save_config(c: &Value) {
+    let _ = fs::create_dir_all(config_dir());
+    let _ = crate::write_private(&config_file(), &c.to_string());
+}
+
+fn load_tokens() -> HashMap<String, String> {
+    fs::read_to_string(tokens_file())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+fn save_tokens(t: &HashMap<String, String>) {
+    let _ = crate::write_private(&tokens_file(), &serde_json::to_string(t).unwrap_or_default());
+}
+
+pub fn set_enabled(on: bool) -> Result<(), String> {
+    let mut c = config();
+    c["enabled"] = json!(on);
+    save_config(&c);
+    if on { start() } else { stop(); Ok(()) }
+}
+
+/// New PIN signs every device out.
+pub fn new_pin() {
+    let mut c = config();
+    c["pin"] = json!(random_pin());
+    save_config(&c);
+    let mut t = TOKENS.lock().unwrap();
+    t.clear();
+    save_tokens(&t);
+}
+
+// ───────────────────────── server lifecycle ─────────────────────────
+
+pub fn start() -> Result<(), String> {
+    let mut slot = SERVER.lock().unwrap();
+    if slot.is_some() {
+        return Ok(());
+    }
+    let port = config()["port"].as_u64().unwrap_or(7790) as u16;
+    let server = Arc::new(Server::http(("0.0.0.0", port)).map_err(|e| format!("port {port}: {e}"))?);
+    let s2 = server.clone();
+    std::thread::spawn(move || {
+        for req in s2.incoming_requests() {
+            std::thread::spawn(move || handle(req));
+        }
+    });
+    *slot = Some(server);
+    Ok(())
+}
+
+pub fn stop() {
+    if let Some(s) = SERVER.lock().unwrap().take() {
+        s.unblock();
+    }
+}
+
+pub fn autostart() {
+    if config()["enabled"].as_bool().unwrap_or(false) {
+        if let Err(e) = start() {
+            eprintln!("[codec] home sharing: {e}");
+        }
+    }
+}
+
+fn lan_ip() -> Option<IpAddr> {
+    // No packet is sent; this just asks the OS which interface would be used.
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("10.255.255.255:9").or_else(|_| s.connect("192.168.255.255:9")).ok()?;
+    Some(s.local_addr().ok()?.ip())
+}
+
+fn qr_svg(text: &str) -> String {
+    qrcode::QrCode::new(text.as_bytes())
+        .map(|q| {
+            q.render::<qrcode::render::svg::Color>()
+                .min_dimensions(180, 180)
+                .dark_color(qrcode::render::svg::Color("#0b0f17"))
+                .light_color(qrcode::render::svg::Color("#ffffff"))
+                .build()
+        })
+        .unwrap_or_default()
+}
+
+pub fn status() -> Value {
+    let c = config();
+    let port = c["port"].as_u64().unwrap_or(7790);
+    let running = SERVER.lock().unwrap().is_some();
+    let ip_url = lan_ip().map(|ip| format!("http://{ip}:{port}"));
+    let host = glib_hostname();
+    let mut urls = vec![];
+    if let Some(u) = &ip_url {
+        urls.push(u.clone());
+    }
+    if let Some(h) = host {
+        urls.push(format!("http://{h}.local:{port}"));
+    }
+    json!({
+        "enabled": c["enabled"], "running": running, "pin": c["pin"], "port": port,
+        "urls": urls, "qr": ip_url.as_deref().map(qr_svg).unwrap_or_default(),
+        "devices": TOKENS.lock().unwrap().values().cloned().collect::<Vec<_>>(),
+    })
+}
+
+fn glib_hostname() -> Option<String> {
+    fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+// ───────────────────────── request handling ─────────────────────────
+
+fn is_home_network(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => v.is_private() || v.is_loopback() || v.is_link_local(),
+        IpAddr::V6(v) => {
+            if let Some(m) = v.to_ipv4_mapped() {
+                return m.is_private() || m.is_loopback() || m.is_link_local();
+            }
+            let s = v.segments()[0];
+            v.is_loopback() || (s & 0xfe00) == 0xfc00 || (s & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn header(k: &str, v: &str) -> Header {
+    Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap()
+}
+
+fn send_json(req: Request, code: u16, v: &Value) {
+    let r = Response::from_string(v.to_string())
+        .with_status_code(StatusCode(code))
+        .with_header(header("Content-Type", "application/json"))
+        .with_header(header("Cache-Control", "no-store"));
+    let _ = req.respond(r);
+}
+
+fn query(url: &str, key: &str) -> Option<String> {
+    let q = url.split_once('?')?.1;
+    q.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        (k == key).then(|| percent_decode(v))
+    })
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
+            if let Ok(x) = u8::from_str_radix(hex, 16) {
+                out.push(x);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn token_of(req: &Request) -> Option<String> {
+    req.headers()
+        .iter()
+        .find(|h| h.field.equiv("Cookie"))
+        .and_then(|h| {
+            h.value.as_str().split(';').find_map(|c| c.trim().strip_prefix("codec_t=").map(String::from))
+        })
+}
+
+fn who(req: &Request) -> Option<String> {
+    let t = token_of(req)?;
+    TOKENS.lock().unwrap().get(&t).cloned()
+}
+
+fn handle(mut req: Request) {
+    let remote = req.remote_addr().map(|a| a.ip());
+    if !remote.is_some_and(is_home_network) {
+        let _ = req.respond(Response::from_string("home network only").with_status_code(StatusCode(403)));
+        return;
+    }
+    let ip = remote.unwrap();
+    let url = req.url().to_string();
+    let path = url.split('?').next().unwrap_or("/").to_string();
+    let method = req.method().clone();
+
+    match (&method, path.as_str()) {
+        (Method::Get, "/") => {
+            let r = Response::from_string(REMOTE_HTML)
+                .with_header(header("Content-Type", "text/html; charset=utf-8"))
+                .with_header(header("Cache-Control", "no-store"));
+            let _ = req.respond(r);
+        }
+        (Method::Get, "/icon.svg") => {
+            let _ = req.respond(Response::from_data(ICON).with_header(header("Content-Type", "image/svg+xml")));
+        }
+        (Method::Post, "/api/login") => {
+            {
+                let mut f = FAILS.lock().unwrap();
+                if let Some((n, t)) = f.get(&ip) {
+                    if *n >= 8 && t.elapsed() < Duration::from_secs(600) {
+                        return send_json(req, 429, &json!({ "ok": false, "error": "too many tries — wait 10 minutes" }));
+                    }
+                    if t.elapsed() >= Duration::from_secs(600) {
+                        f.remove(&ip);
+                    }
+                }
+            }
+            let mut body = String::new();
+            let _ = req.as_reader().take(4096).read_to_string(&mut body);
+            let v: Value = serde_json::from_str(&body).unwrap_or_default();
+            let pin = config()["pin"].as_str().unwrap_or("").to_string();
+            let name: String = v["name"].as_str().unwrap_or("").trim().chars().take(32).collect();
+            if v["pin"].as_str() == Some(pin.as_str()) && !pin.is_empty() {
+                FAILS.lock().unwrap().remove(&ip);
+                let name = if name.is_empty() { format!("guest@{ip}") } else { name };
+                let tok = random_hex(24);
+                {
+                    let mut t = TOKENS.lock().unwrap();
+                    t.insert(tok.clone(), name.clone());
+                    save_tokens(&t);
+                }
+                let r = Response::from_string(json!({ "ok": true, "name": name }).to_string())
+                    .with_header(header("Content-Type", "application/json"))
+                    .with_header(header("Set-Cookie", &format!("codec_t={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000")));
+                let _ = req.respond(r);
+            } else {
+                let mut f = FAILS.lock().unwrap();
+                let e = f.entry(ip).or_insert((0, Instant::now()));
+                e.0 += 1;
+                e.1 = Instant::now();
+                send_json(req, 401, &json!({ "ok": false, "error": "wrong PIN" }));
+            }
+        }
+        _ if path.starts_with("/api/") => {
+            let Some(user) = who(&req) else {
+                return send_json(req, 401, &json!({ "ok": false, "error": "sign in" }));
+            };
+            api(req, &method, &path, &url, &user);
+        }
+        _ => {
+            let _ = req.respond(Response::from_string("not found").with_status_code(StatusCode(404)));
+        }
+    }
+}
+
+fn api(mut req: Request, method: &Method, path: &str, url: &str, user: &str) {
+    match (method, path) {
+        (Method::Get, "/api/whoami") => send_json(req, 200, &json!({ "ok": true, "name": user })),
+        (Method::Get, "/api/library") => {
+            let cached = LIBRARY_CACHE.lock().unwrap().clone();
+            let txt = cached.unwrap_or_else(|| {
+                let j = scan_library();
+                *LIBRARY_CACHE.lock().unwrap() = Some(j.clone());
+                j
+            });
+            let v: Value = serde_json::from_str(&txt).unwrap_or_default();
+            let tracks: Vec<Value> = v["tracks"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| {
+                    json!({
+                        "p": t["path"], "title": t["title"], "artist": t["artist"], "album": t["album"],
+                        "track": t["track"], "duration": t["duration"], "cover": t["art"].as_str().is_some_and(|a| !a.is_empty()),
+                        "addedBy": t["addedBy"], "shared": t["shared"],
+                    })
+                })
+                .collect();
+            send_json(req, 200, &json!({ "ok": true, "name": user, "version": LIB_VERSION.load(Ordering::Relaxed), "tracks": tracks }))
+        }
+        (Method::Get, "/api/file") => match query(url, "p").map(PathBuf::from).filter(|p| inside_music_folders(p)) {
+            Some(p) => serve_file(req, &p),
+            None => send_json(req, 404, &json!({ "ok": false })),
+        },
+        (Method::Get, "/api/cover") => match query(url, "p").and_then(|p| cover_bytes(Path::new(&p))) {
+            Some((b, m)) => {
+                let _ = req.respond(Response::from_data(b).with_header(header("Content-Type", &m)).with_header(header("Cache-Control", "max-age=86400")));
+            }
+            None => send_json(req, 404, &json!({ "ok": false })),
+        },
+        (Method::Post, "/api/upload") => {
+            let name = safe_name(&query(url, "name").unwrap_or_default());
+            let ext_ok = Path::new(&name)
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| AUDIO_EXT.contains(&x.to_ascii_lowercase().as_str()));
+            if !ext_ok {
+                return send_json(req, 415, &json!({ "ok": false, "error": "not an audio file" }));
+            }
+            if req.body_length().is_some_and(|n| n as u64 > MAX_UPLOAD) {
+                return send_json(req, 413, &json!({ "ok": false, "error": "file too large (1 GB max)" }));
+            }
+            let dir = data_dir().join("incoming").join(random_hex(8));
+            let tmp = dir.join(&name);
+            let res = fs::create_dir_all(&dir).and_then(|_| {
+                let mut f = fs::File::create(&tmp)?;
+                let n = std::io::copy(&mut req.as_reader().take(MAX_UPLOAD + 1), &mut f)?;
+                if n > MAX_UPLOAD {
+                    return Err(std::io::Error::other("file too large"));
+                }
+                Ok(n)
+            });
+            let out = match res {
+                Ok(_) => {
+                    let (added, skipped, failed) = import_paths(vec![tmp.clone()], user.to_string());
+                    *LIBRARY_CACHE.lock().unwrap() = None;
+                    LIB_VERSION.fetch_add(1, Ordering::Relaxed);
+                    json!({ "ok": failed == 0, "added": added, "skipped": skipped, "failed": failed })
+                }
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            };
+            let _ = fs::remove_dir_all(&dir);
+            send_json(req, if out["ok"].as_bool() == Some(true) { 200 } else { 400 }, &out)
+        }
+        _ => send_json(req, 404, &json!({ "ok": false })),
+    }
+}
+
+fn mime_for(p: &Path) -> &'static str {
+    match p.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).as_deref() {
+        Some("mp3") => "audio/mpeg",
+        Some("flac") => "audio/flac",
+        Some("m4a") | Some("alac") | Some("aac") => "audio/mp4",
+        Some("ogg") | Some("oga") => "audio/ogg",
+        Some("opus") => "audio/ogg",
+        Some("wav") => "audio/wav",
+        Some("webm") => "audio/webm",
+        Some("aiff") | Some("aif") => "audio/aiff",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Stream a file with HTTP Range support (iOS Safari requires it for audio).
+fn serve_file(req: Request, p: &Path) {
+    let Ok(mut f) = fs::File::open(p) else { return send_json(req, 404, &json!({ "ok": false })) };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let range = req
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Range"))
+        .and_then(|h| h.value.as_str().strip_prefix("bytes=").map(String::from));
+    let mime = mime_for(p);
+    if let Some(r) = range.filter(|_| len > 0) {
+        let (a, b) = r.split_once('-').unwrap_or((r.as_str(), ""));
+        let (start, end) = if a.is_empty() {
+            let n: u64 = b.parse().unwrap_or(0).min(len);
+            (len - n, len - 1)
+        } else {
+            let s: u64 = a.parse().unwrap_or(0);
+            let e: u64 = b.parse().unwrap_or(len - 1).min(len - 1);
+            (s, e)
+        };
+        if start > end || start >= len {
+            let _ = req.respond(
+                Response::empty(StatusCode(416)).with_header(header("Content-Range", &format!("bytes */{len}"))),
+            );
+            return;
+        }
+        let n = end - start + 1;
+        if f.seek(SeekFrom::Start(start)).is_err() {
+            return send_json(req, 500, &json!({ "ok": false }));
+        }
+        let resp = Response::new(
+            StatusCode(206),
+            vec![
+                header("Content-Type", mime),
+                header("Accept-Ranges", "bytes"),
+                header("Content-Range", &format!("bytes {start}-{end}/{len}")),
+            ],
+            f.take(n),
+            Some(n as usize),
+            None,
+        );
+        let _ = req.respond(resp);
+    } else {
+        let resp = Response::new(
+            StatusCode(200),
+            vec![header("Content-Type", mime), header("Accept-Ranges", "bytes")],
+            f,
+            Some(len as usize),
+            None,
+        );
+        let _ = req.respond(resp);
+    }
+}

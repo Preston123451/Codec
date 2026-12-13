@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Codec">
+<meta name="theme-color" content="#0b0f17">
+<link rel="icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon.svg">
+<title>Codec · home</title>
+<style>
+:root { --hot:#6cb6ff; --cool:#8ddb8c; --warm:#c792ea; --base:#0b0f17; --panel:#141a24; --deep:#070a10; --text:#e2e8f0; --dim:#6b7689; --num:#dfb8f2; --line:rgba(226,232,240,.09); --line2:rgba(226,232,240,.16);
+  --font: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--base); color: var(--text); font: 14px/1.5 var(--font); }
+body { display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
+button, input { font: inherit; color: inherit; }
+.hide { display: none !important; }
+.cmt { color: var(--dim); } .kw { color: var(--warm); } .fn { color: var(--hot); } .str { color: var(--cool); }
+
+/* login */
+#login { flex: 1; display: grid; place-items: center; padding: 24px; }
+.box { width: min(380px, 100%); background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; overflow: hidden; }
+.box .hd { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.box .bd { padding: 18px 16px; display: flex; flex-direction: column; gap: 12px; }
+.brand { display: flex; gap: 12px; align-items: center; }
+.brand img { width: 48px; height: 48px; }
+.input { width: 100%; height: 44px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line2); background: var(--deep); outline: none; font-size: 16px; }
+.input:focus { border-color: var(--hot); }
+.btn { height: 44px; border-radius: 8px; border: 1px solid var(--line2); background: var(--panel); padding: 0 16px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.btn.pri { background: var(--hot); color: var(--deep); border-color: var(--hot); }
+.err { color: #ff8b8b; min-height: 20px; font-size: 13px; }
+
+/* app */
+#app { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+header { padding: 10px 14px 8px; border-bottom: 1px solid var(--line); background: var(--deep); }
+.top { display: flex; align-items: center; gap: 10px; }
+.top img { width: 28px; height: 28px; }
+.top .t { font-weight: 800; font-size: 17px; flex: 1; }
+.top .who { font-size: 12px; color: var(--dim); }
+.search { margin-top: 10px; display: flex; gap: 8px; }
+.search .input { height: 38px; font-size: 16px; }
+.tabs { display: flex; gap: 4px; margin-top: 8px; }
+.tabs div { padding: 6px 12px; border-radius: 999px; color: var(--dim); font-size: 13px; border: 1px solid transparent; }
+.tabs div.on { color: var(--deep); background: var(--cool); font-weight: 700; }
+#list { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 10px; }
+.row { display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-bottom: 1px solid var(--line); }
+.row:active { background: rgba(108,182,255,.1); }
+.row.playing .rt { color: var(--cool); }
+.art { width: 44px; height: 44px; border-radius: 6px; background: var(--panel); flex: none; overflow: hidden; display: grid; place-items: center; color: var(--dim); }
+.art img { width: 100%; height: 100%; object-fit: cover; }
+.rx { min-width: 0; flex: 1; }
+.rt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.rs { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #a5d2ff; font-size: 12px; }
+.rd { color: var(--num); font-size: 12px; flex: none; }
+.group { padding: 14px 14px 4px; color: var(--dim); font-size: 12px; }
+.empty { padding: 30px 20px; color: var(--dim); text-align: center; line-height: 1.7; }
+
+/* player */
+#player { border-top: 1px solid var(--line2); background: var(--panel); padding: 8px 14px calc(10px + env(safe-area-inset-bottom)); }
+.np { display: flex; align-items: center; gap: 12px; }
+.np .rx .rt { font-size: 15px; }
+.ctl { display: flex; align-items: center; gap: 4px; }
+.pb { width: 44px; height: 44px; border: 0; background: none; display: grid; place-items: center; border-radius: 50%; }
+.pb.main { background: var(--text); color: var(--deep); }
+.pb svg { width: 20px; height: 20px; fill: currentColor; }
+.prog { display: flex; align-items: center; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--num); }
+.bar { flex: 1; height: 22px; display: flex; align-items: center; }
+.bar .tr { width: 100%; height: 4px; border-radius: 2px; background: var(--line2); overflow: hidden; }
+.bar .fl { height: 100%; width: 0; background: var(--cool); }
+
+/* upload sheet */
+#sheet { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: flex-end; z-index: 10; }
+#sheet .box { width: 100%; border-radius: 14px 14px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+.up { font-size: 12px; max-height: 40vh; overflow-y: auto; background: var(--deep); border-radius: 8px; padding: 8px 10px; line-height: 1.7; }
+.ok { color: var(--cool); } .bad { color: #ff8b8b; }
+.toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(140px + env(safe-area-inset-bottom)); background: var(--panel); border: 1px solid var(--line2); border-left: 3px solid var(--cool); padding: 8px 14px; border-radius: 8px; z-index: 20; max-width: 90vw; }
+</style>
+</head>
+<body>
+<div id="login" class="hide">
+  <div class="box">
+    <div class="hd"><span class="cmt">$</span> <span class="fn">codec</span> <span class="kw">connect</span></div>
+    <div class="bd">
+      <div class="brand"><img src="/icon.svg" alt=""><div><div style="font-size:19px;font-weight:800">Codec · home</div><div class="cmt" style="font-size:12px">// the family music library</div></div></div>
+      <input id="name" class="input" placeholder="your name" autocomplete="nickname" maxlength="32">
+      <input id="pin" class="input" placeholder="household PIN" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+      <div id="err" class="err"></div>
+      <button id="go" class="btn pri">connect</button>
+      <div class="cmt" style="font-size:12px">// the PIN is in Codec → settings → home sharing on the main PC</div>
+    </div>
+  </div>
+</div>
+
+<div id="app" class="hide">
+  <header>
+    <div class="top"><img src="/icon.svg" alt=""><div class="t">Codec<span class="cmt" style="font-weight:400">·home</span></div>
+      <button id="addBtn" class="btn pri" style="height:34px;padding:0 12px">+ add music</button></div>
+    <div class="search"><input id="q" class="input" placeholder="/ search songs, artists, albums" type="search"></div>
+    <div class="tabs"><div data-m="songs" class="on">songs</div><div data-m="artists">artists</div><div data-m="new">recently added</div></div>
+  </header>
+  <div id="list"></div>
+  <div id="player">
+    <div class="np">
+      <div class="art" id="pArt">♪</div>
+      <div class="rx"><div class="rt" id="pT">nothing playing</div><div class="rs" id="pA">// tap a song</div></div>
+      <div class="ctl">
+        <button class="pb" id="prev" aria-label="previous"><svg viewBox="0 0 24 24"><path d="M19 5.5v13a.7.7 0 0 1-1.1.6l-9.4-6.5a.7.7 0 0 1 0-1.2l9.4-6.6A.7.7 0 0 1 19 5.5z"/><rect x="4.5" y="5" width="2.5" height="14" rx="1"/></svg></button>
+        <button class="pb main" id="play" aria-label="play"><svg viewBox="0 0 24 24"><path id="playIco" d="M7 4.5v15a.8.8 0 0 0 1.2.7l12-7.5a.8.8 0 0 0 0-1.4l-12-7.5A.8.8 0 0 0 7 4.5z"/></svg></button>
+        <button class="pb" id="next" aria-label="next"><svg viewBox="0 0 24 24"><path d="M5 5.5v13a.7.7 0 0 0 1.1.6l9.4-6.5a.7.7 0 0 0 0-1.2L6.1 4.9A.7.7 0 0 0 5 5.5z"/><rect x="17" y="5" width="2.5" height="14" rx="1"/></svg></button>
+      </div>
+    </div>
+    <div class="prog"><span id="cur">0:00</span><div class="bar" id="bar"><div class="tr"><div class="fl" id="fill"></div></div></div><span id="dur">0:00</span></div>
+  </div>
+</div>
+
+<div id="sheet" class="hide">
+  <div class="box">
+    <div class="hd"><span class="kw">add</span> <span class="fn">music</span> <span class="cmt">--to-library</span></div>
+    <div class="bd">
+      <div class="cmt" style="font-size:13px">Pick songs you own. They're copied to the Codec library on the main PC — everyone at home can listen, nobody can delete.</div>
+      <input id="files" type="file" multiple accept="audio/*,.mp3,.flac,.m4a,.aac,.ogg,.opus,.wav" class="hide">
+      <button class="btn pri" id="pick">choose files…</button>
+      <div class="up hide" id="upLog"></div>
+      <button class="btn" id="closeSheet">done</button>
+    </div>
+  </div>
+</div>
+
+<audio id="audio" preload="auto" playsinline></audio>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const audio = $('#audio');
+let TRACKS = [], QUEUE = [], POS = -1, MODE = 'songs', ME = '';
+const PLAY = 'M7 4.5v15a.8.8 0 0 0 1.2.7l12-7.5a.8.8 0 0 0 0-1.4l-12-7.5A.8.8 0 0 0 7 4.5z';
+const PAUSE = 'M6 4h4v16H6zM14 4h4v16h-4z';
+const fmt = s => { if (!isFinite(s) || s <= 0) return '0:00'; s = Math.round(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const fileUrl = t => '/api/file?p=' + encodeURIComponent(t.p);
+const coverUrl = t => '/api/cover?p=' + encodeURIComponent(t.p);
+function toast(msg) { const t = el('div', 'toast', msg); document.body.append(t); setTimeout(() => t.remove(), 2600); }
+
+async function api(path, opts) {
+  const r = await fetch(path, Object.assign({ credentials: 'same-origin' }, opts));
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && path !== '/api/login') { showLogin(); throw new Error('sign in'); }
+  return j;
+}
+function showLogin() { $('#app').classList.add('hide'); $('#login').classList.remove('hide'); $('#name').value = localStorage.getItem('codec.name') || ''; }
+async function boot() {
+  try {
+    const me = await api('/api/whoami');
+    if (me.ok) { ME = me.name; $('#login').classList.add('hide'); $('#app').classList.remove('hide'); await load(); }
+  } catch (e) { /* login shown */ }
+}
+$('#go').onclick = async () => {
+  const name = $('#name').value.trim(), pin = $('#pin').value.trim();
+  if (!name) return $('#name').focus();
+  if (!pin) return $('#pin').focus();
+  $('#err').textContent = '';
+  const r = await api('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, pin }) });
+  if (!r.ok) { $('#err').textContent = '✗ ' + (r.error || 'failed'); return; }
+  localStorage.setItem('codec.name', name);
+  boot();
+};
+$('#pin').addEventListener('keydown', e => { if (e.key === 'Enter') $('#go').click(); });
+
+async function load() {
+  const r = await api('/api/library');
+  TRACKS = (r.tracks || []).sort((a, b) => a.artist.localeCompare(b.artist) || a.album.localeCompare(b.album) || a.track - b.track);
+  render();
+}
+function filtered() {
+  const q = $('#q').value.toLowerCase().trim();
+  return q ? TRACKS.filter(t => (t.title + ' ' + t.artist + ' ' + t.album).toLowerCase().includes(q)) : TRACKS;
+}
+function row(t, list, i) {
+  const r = el('div', 'row' + (QUEUE[POS]?.p === t.p ? ' playing' : ''));
+  const a = el('div', 'art', '♪');
+  if (t.cover) { const img = el('img'); img.loading = 'lazy'; img.src = coverUrl(t); img.onerror = () => img.remove(); a.textContent = ''; a.append(img); }
+  const x = el('div', 'rx'); x.append(el('div', 'rt', t.title), el('div', 'rs', t.artist + (t.album ? ' · ' + t.album : '')));
+  r.append(a, x, el('div', 'rd', fmt(t.duration)));
+  r.onclick = () => playList(list, i);
+  return r;
+}
+function render() {
+  const L = $('#list'); L.replaceChildren();
+  const list = filtered();
+  document.querySelectorAll('.tabs div').forEach(d => d.classList.toggle('on', d.dataset.m === MODE));
+  if (!TRACKS.length) { L.append(el('div', 'empty', 'The library is empty.\nTap “+ add music” to add songs you own.')); return; }
+  if (!list.length) { L.append(el('div', 'empty', 'no matches')); return; }
+  if (MODE === 'songs') list.forEach((t, i) => L.append(row(t, list, i)));
+  else if (MODE === 'new') {
+    const recent = list.filter(t => t.shared && t.addedBy).slice().reverse().slice(0, 100);
+    if (!recent.length) L.append(el('div', 'empty', 'nothing added yet'));
+    recent.forEach((t, i) => { const r = row(t, recent, i); r.querySelector('.rs').textContent += ' · added by ' + t.addedBy; L.append(r); });
+  } else {
+    const by = new Map();
+    for (const t of list) { if (!by.has(t.artist)) by.set(t.artist, []); by.get(t.artist).push(t); }
+    for (const [artist, ts] of by) {
+      L.append(el('div', 'group', `// ${artist} (${ts.length})`));
+      ts.forEach((t, i) => L.append(row(t, ts, i)));
+    }
+  }
+}
+$('#q').addEventListener('input', render);
+document.querySelectorAll('.tabs div').forEach(d => d.onclick = () => { MODE = d.dataset.m; render(); });
+
+// player
+function playList(list, i) { QUEUE = list.slice(); POS = i; start(); }
+function start() {
+  const t = QUEUE[POS]; if (!t) return;
+  audio.src = fileUrl(t); audio.play().catch(() => {});
+  $('#pT').textContent = t.title; $('#pA').textContent = t.artist;
+  const a = $('#pArt'); a.replaceChildren(); a.textContent = '♪';
+  if (t.cover) { const img = el('img'); img.src = coverUrl(t); a.textContent = ''; a.append(img); }
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album, artwork: t.cover ? [{ src: location.origin + coverUrl(t), sizes: '512x512' }] : [] });
+  document.querySelectorAll('.row').forEach(r => r.classList.remove('playing'));
+  render();
+}
+const next = () => { if (POS + 1 < QUEUE.length) { POS++; start(); } };
+const prev = () => { if (audio.currentTime > 3) audio.currentTime = 0; else if (POS > 0) { POS--; start(); } };
+$('#play').onclick = () => { if (!QUEUE.length) { const l = filtered(); if (l.length) playList(l, 0); return; } audio.paused ? audio.play() : audio.pause(); };
+$('#next').onclick = next; $('#prev').onclick = prev;
+audio.onended = next;
+audio.onplay = audio.onpause = () => $('#playIco').setAttribute('d', audio.paused ? PLAY : PAUSE);
+audio.ontimeupdate = () => { $('#cur').textContent = fmt(audio.currentTime); $('#dur').textContent = fmt(audio.duration); $('#fill').style.width = (audio.duration ? audio.currentTime / audio.duration * 100 : 0) + '%'; };
+$('#bar').onclick = e => { const r = e.currentTarget.getBoundingClientRect(); if (audio.duration) audio.currentTime = (e.clientX - r.left) / r.width * audio.duration; };
+if ('mediaSession' in navigator) {
+  const m = navigator.mediaSession;
+  m.setActionHandler('play', () => audio.play()); m.setActionHandler('pause', () => audio.pause());
+  m.setActionHandler('nexttrack', next); m.setActionHandler('previoustrack', prev);
+  try { m.setActionHandler('seekto', d => audio.currentTime = d.seekTime); } catch (e) {}
+}
+
+// upload
+$('#addBtn').onclick = () => { $('#sheet').classList.remove('hide'); };
+$('#closeSheet').onclick = () => { $('#sheet').classList.add('hide'); $('#upLog').classList.add('hide'); $('#upLog').replaceChildren(); load(); };
+$('#pick').onclick = () => $('#files').click();
+$('#files').onchange = async e => {
+  const files = [...e.target.files]; e.target.value = '';
+  if (!files.length) return;
+  const log = $('#upLog'); log.classList.remove('hide');
+  let added = 0;
+  for (const f of files) {
+    const line = el('div', null, `… ${f.name}`); log.append(line); log.scrollTop = log.scrollHeight;
+    try {
+      const r = await new Promise((res, rej) => {
+        const x = new XMLHttpRequest();
+        x.open('POST', '/api/upload?name=' + encodeURIComponent(f.name));
+        x.upload.onprogress = ev => { if (ev.lengthComputable) line.textContent = `${Math.round(ev.loaded / ev.total * 100)}% ${f.name}`; };
+        x.onload = () => { try { res(JSON.parse(x.responseText)); } catch (err) { rej(err); } };
+        x.onerror = () => rej(new Error('network error'));
+        x.send(f);
+      });
+      if (r.ok && r.added) { line.className = 'ok'; line.textContent = `✓ ${f.name}`; added++; }
+      else if (r.ok && r.skipped) { line.className = 'cmt'; line.textContent = `= ${f.name} (already in library)`; }
+      else { line.className = 'bad'; line.textContent = `✗ ${f.name} — ${r.error || 'failed'}`; }
+    } catch (err) { line.className = 'bad'; line.textContent = `✗ ${f.name} — ${err.message}`; }
+  }
+  toast(`${added} song${added === 1 ? '' : 's'} added`);
+};
+boot();
+</script>
+</body>
+</html>

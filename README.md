@@ -20,6 +20,9 @@ Codec is a native Rust + WebKitGTK 6 app (about 1.4 MB). Its UI is laid out like
 
 ## Features
 
+- **Shared library:** "add music" copies songs you own into Codec's own library. Every account on the PC can listen offline. The files are made read-only and the app has no delete action. Codec records who added each song.
+- **Home sharing:** turn it on in Settings and any phone or computer on your home Wi-Fi can open `http://<your-pc>:7790` (or scan the QR code). After entering the household PIN they can listen to the library and **add music**, but never delete it. It only accepts home-network addresses, and streaming supports Range requests so iPhone Safari works. On a firewall, open TCP 7790 for your LAN.
+
 - **Accounts:** local accounts with Argon2id-hashed passwords. Each account has its own playlists and saved stations, plus "stay signed in".
 - **Playlists:** create, rename, reorder by dragging, drag tracks onto a playlist in the sidebar, export to JSON.
 - **⚡ Playlist from artists:** type a few artist names and Codec builds one playlist with every song by them. On an account's first sign-in it builds **"First playlist"** (Laufey + beabadoobee).
@@ -52,7 +55,9 @@ Or download `codec-player` from [Releases](../../releases). It needs `webkitgtk-
 ## Data
 
 - Accounts and playlists: `~/.local/share/codec/accounts/<user>/`
-- Music folders: `~/.config/codec/folders.txt` (default `~/Music`)
+- Shared library: `~/.local/share/codec/library/` (add-only)
+- Linked folders: `~/.config/codec/folders.txt` (default `~/Music`)
+- Home sharing settings: `~/.config/codec/sharing.json`
 
 ## License
 

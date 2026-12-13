@@ -749,6 +749,7 @@ function trackMenu(e, t, { tracks, index, playlistId }) {
     !isRadio ? { label: 'Go to artist', icon: 'user', action: () => openArtist(t.artist.split(/,|&| feat\.? /)[0].trim()) } : null,
     t.kind === 'preview' && t.collectionId ? { label: 'Go to album', icon: 'disc', action: () => openAlbum({ kind: 'it', id: t.collectionId, title: t.album, artist: t.artist, art: t.art }) } : null,
     t.page ? { label: isRadio ? 'Open station website' : 'Open source page', icon: 'ext', action: () => post('openExternal', { url: t.page }) } : null,
+    t.shared && t.addedBy ? { header: `added by ${t.addedBy}${t.addedAt ? ' · ' + t.addedAt.slice(0, 10) : ''}` } : null,
     t.kind === 'local' ? { label: 'Show in folder', icon: 'folder', action: () => post('openFolder', { path: t.path.replace(/\/[^/]*$/, '') }) } : null,
     playlistId ? { label: 'Remove from playlist', icon: 'trash', action: () => removeFromPlaylist(playlistId, index) } : null,
     'sep',
@@ -951,7 +952,9 @@ const COMMANDS = [
   { label: 'Go to Queue', run: () => openView('queue') },
   { label: 'Open Settings', k: 'Ctrl+,', run: () => openView('settings') },
   { label: 'Rescan music folders', run: () => loadLibrary(true) },
-  { label: 'Add music folder…', run: () => post('addFolder') },
+  { label: 'Add music to library…', run: () => post('importFiles') },
+  { label: 'Add a folder of music to library…', run: () => post('importFolder') },
+  { label: 'Link an extra music folder…', run: () => post('addFolder') },
   { label: 'Pin an artist to featured…', run: pinArtistPrompt },
   { label: 'Clear queue', run: clearQueue },
   { label: 'Close tab', k: 'Ctrl+W', run: () => active && closeTab(active) },
@@ -1129,18 +1132,20 @@ async function playArtist(name, ai, shuffle) {
 }
 
 function renderLibrary(el, extra = {}) {
+  const shared = LIB.tracks.filter(t => t.shared).length;
   el.append(h('div', { class: 'h1' }, h('span', { class: 'hash' }, '#'), 'Library'),
-    h('p', { class: 'lead' }, `// your own music files — full length, offline. ${LIB.folders.join(', ')}`));
+    h('p', { class: 'lead' }, `// full-length music saved in Codec — plays offline. Anyone signed in on this PC can add music; nothing can be deleted from the app.`));
   const bar = h('div', { class: 'row', style: 'margin-top:12px' },
-    h('button', { class: 'btn', onclick: () => loadLibrary(true) }, ic('refresh', 'xs'), 'rescan'),
-    h('button', { class: 'btn', onclick: () => post('addFolder') }, ic('folder', 'xs'), 'add folder'),
-    LIB.folders[0] ? h('button', { class: 'btn ghost', onclick: () => post('openFolder', { path: LIB.folders[0] }) }, ic('ext', 'xs'), 'open folder') : '');
+    h('button', { class: 'btn pri', onclick: () => post('importFiles') }, ic('plus', 'xs'), 'add music'),
+    h('button', { class: 'btn', onclick: () => post('importFolder') }, ic('folder', 'xs'), 'add a folder of music'),
+    h('button', { class: 'btn ghost', onclick: () => loadLibrary(true) }, ic('refresh', 'xs'), 'rescan'),
+    h('span', { class: 'cmt' }, `${shared} in the shared library · ${LIB.tracks.length - shared} from linked folders`));
   el.append(bar);
   if (LIB.loading) return el.append(loading('scanning music folders'));
   if (!LIB.tracks.length) {
     el.append(h('div', { class: 'notice info' },
-      h('div', null, h('b', null, 'No music files found yet.')),
-      h('div', null, `Drop MP3 / FLAC / M4A / OGG / OPUS files (or whole album folders) into `, h('span', { class: 'str' }, LIB.folders[0] || '~/Music'), ` and hit rescan.`),
+      h('div', null, h('b', null, 'No music yet.')),
+      h('div', null, 'Click ', h('b', null, 'add music'), ' to copy songs you own (MP3 / FLAC / M4A / OGG / OPUS) into Codec. They\'re saved inside the app, play offline, and every account on this PC can listen.'),
       h('div', { class: 'cmt', style: 'margin-top:6px' }, '// Songs you\'ve bought (Bandcamp, iTunes, CDs) play here in full — that\'s the way to get complete Laufey / beabadoobee tracks.')));
     return;
   }
@@ -1417,8 +1422,12 @@ function renderQueue(el) {
 
 function renderSettings(el) {
   el.append(h('div', { class: 'h1' }, h('span', { class: 'hash' }, '#'), 'settings.json'));
-  el.append(h('div', { class: 'h2' }, '// "music.folders"'));
-  for (const f of LIB.folders) el.append(h('div', { class: 'folder' }, ic('folder', 'sm'), h('span', { class: 'p' }, `"${f}"`),
+  el.append(h('div', { class: 'h2' }, '// "library.shared"'));
+  if (LIB.folders[0]) el.append(h('div', { class: 'folder' }, ic('library', 'sm'), h('span', { class: 'p' }, `"${LIB.folders[0]}"`),
+    h('span', { class: 'cmt', style: 'font-size:11px' }, 'add-only · read-only files'),
+    h('button', { class: 'iconbtn', title: 'Open', onclick: () => post('openFolder', { path: LIB.folders[0] }) }, ic('ext', 'xs'))));
+  el.append(h('div', { class: 'h2' }, '// "music.linkedFolders"'));
+  for (const f of LIB.folders.slice(1)) el.append(h('div', { class: 'folder' }, ic('folder', 'sm'), h('span', { class: 'p' }, `"${f}"`),
     h('button', { class: 'iconbtn', title: 'Open', onclick: () => post('openFolder', { path: f }) }, ic('ext', 'xs')),
     h('button', { class: 'iconbtn', title: 'Remove', onclick: () => post('removeFolder', { path: f }) }, ic('x', 'xs'))));
   el.append(h('div', { class: 'row', style: 'margin-top:8px' },
@@ -1429,6 +1438,26 @@ function renderSettings(el) {
 
   const fo = h('input', { type: 'checkbox', checked: S.fullOnly, onchange: e => { S.fullOnly = e.target.checked; save(); renderView(); } });
   el.append(h('div', { class: 'h2' }, '// "playback"'), h('label', { class: 'check' }, fo, h('span', null, h('span', { class: 'str' }, '"fullSongsOnly"'), ': ', h('span', { class: 'kw' }, String(S.fullOnly)), h('span', { class: 'cmt' }, '  // never play 30s previews — catalog songs play your own copy'))));
+  // home sharing
+  const shareBox = h('div', null, loading());
+  el.append(h('div', { class: 'h2' }, '// "homeSharing"'), shareBox);
+  getJSON('codec://app/share').then(st => {
+    const on = h('input', { type: 'checkbox', checked: !!st.enabled, onchange: e => { e.target.disabled = true; post('shareSet', { enabled: e.target.checked }); } });
+    shareBox.replaceChildren(
+      h('label', { class: 'check' }, on, h('span', null, h('span', { class: 'str' }, '"enabled"'), ': ', h('span', { class: 'kw' }, String(!!st.enabled)),
+        h('span', { class: 'cmt' }, '  // let phones & other PCs at home listen and add music'))),
+      st.enabled ? h('div', { style: 'display:flex;gap:22px;margin-top:12px;flex-wrap:wrap;align-items:flex-start' },
+        st.qr ? h('div', { style: 'background:#fff;padding:8px;border-radius:8px;width:196px;height:196px', title: 'Scan with your iPhone camera' }, (() => { const d = h('div'); d.innerHTML = st.qr; const svg = d.firstElementChild; if (svg) { svg.setAttribute('width', '180'); svg.setAttribute('height', '180'); } return svg || d; })()) : '',
+        h('div', { class: 'codeblock', style: 'margin:0;flex:1;min-width:300px' },
+          h('div', null, h('span', { class: 'cmt' }, '// on any phone or computer on your home Wi-Fi, open:')),
+          ...st.urls.map(u => h('div', null, '  ', h('span', { class: 'str' }, u))),
+          h('div', { style: 'margin-top:8px' }, h('span', { class: 'cmt' }, '// household PIN: '), h('span', { class: 'num', style: 'font-size:18px;letter-spacing:.15em' }, st.pin)),
+          h('div', { class: 'cmt' }, `// status: ${st.running ? '● running' : '○ not running'}${st.devices?.length ? ' · signed-in devices: ' + [...new Set(st.devices)].join(', ') : ''}`),
+          h('div', { class: 'row', style: 'margin-top:10px' },
+            h('button', { class: 'btn', onclick: () => post('shareNewPin') }, ic('refresh', 'xs'), 'new PIN (signs everyone out)')),
+          h('div', { class: 'cmt', style: 'margin-top:8px;font-size:12px' }, '// works while Codec is open on this PC · home network only · nobody can delete songs'))) : '',
+    );
+  }).catch(e => shareBox.replaceChildren(failed('home sharing', e)));
   el.append(h('div', { class: 'h2' }, '// "theme"'), h('div', { class: 'codeblock' },
     h('div', null, h('span', { class: 'str' }, '"name"'), ': ', h('span', { class: 'str' }, `"SYNTAX · ${themeName}"`), ','),
     h('div', null, h('span', { class: 'str' }, '"source"'), ': ', h('span', { class: 'str' }, '"~/.config/heat/palette.css"'), h('span', { class: 'cmt' }, '  // follows heat-mode day/night automatically'))));
@@ -1443,7 +1472,8 @@ function renderSettings(el) {
 
   el.append(h('div', { class: 'h2' }, '// "data"'), h('div', { class: 'codeblock cmt' },
     h('div', null, `account "${USER}" → ~/.local/share/codec/accounts/${(USER || '').toLowerCase()}/playlists.json`),
-    h('div', null, 'music folders → ~/.config/codec/folders.txt')));
+    h('div', null, 'shared library → ~/.local/share/codec/library/ (add-only)'),
+    h('div', null, 'linked folders → ~/.config/codec/folders.txt')));
 
   el.append(h('div', { class: 'h2' }, '// "account"'), h('div', { class: 'row' },
     h('span', null, 'signed in as ', h('span', { class: 'str' }, `"${USER}"`)),
@@ -1455,6 +1485,32 @@ function renderSettings(el) {
 
 // ───────────────────────── data loading ─────────────────────────
 let foldersDirty = false;
+let importToast = null;
+window.codecImporting = n => {
+  importToast?.remove();
+  importToast = h('div', { class: 'toast' }, h('span', { class: 'spin' }), `adding music to the library…`);
+  $('#toasts').append(importToast);
+};
+window.codecImported = r => {
+  importToast?.remove(); importToast = null;
+  const parts = [`${r.added} added`];
+  if (r.skipped) parts.push(`${r.skipped} already in library`);
+  if (r.failed) parts.push(`${r.failed} failed`);
+  toast('Library: ' + parts.join(' · '), r.failed > 0 && !r.added);
+  loadLibrary(true);
+};
+window.codecShareChanged = r => {
+  if (!r.ok) toast('Home sharing: ' + (r.error || 'failed'), true);
+  if (active === 'settings') renderView();
+};
+// pick up songs added from other devices
+let libVersion = null;
+setInterval(async () => {
+  try {
+    const v = await (await fetch('codec://app/libversion')).text();
+    if (libVersion !== null && v !== libVersion) { libVersion = v; await loadLibrary(true); }
+  } catch (_) { }
+}, 8000);
 window.codecFoldersChanged = () => { foldersDirty = true; loadLibrary(true); if (active === 'settings') renderView(); toast('Folders updated — restart to play files from new folders'); };
 
 async function loadLibrary(refresh = false) {
@@ -1464,6 +1520,7 @@ async function loadLibrary(refresh = false) {
     const d = await getJSON('codec://app/library' + (refresh ? '?refresh=1' : ''), { timeout: 600000 });
     LIB = { tracks: d.tracks || [], folders: d.folders || [], loading: false };
     indexLibrary();
+    try { libVersion = await (await fetch('codec://app/libversion')).text(); } catch (_) { }
   } catch (e) {
     LIB = { tracks: [], folders: LIB.folders, loading: false };
     toast('Library scan failed: ' + e.message, true);
