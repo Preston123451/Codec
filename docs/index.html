@@ -162,6 +162,8 @@ header { padding: 8px 14px; border-bottom: 1px solid var(--line); background: va
       <div class="kv"><span>PC</span><span id="mSrv"></span></div>
       <div class="kv"><span>downloaded</span><span id="mDl"></span></div>
       <div class="kv"><span>phone storage</span><span id="mSt"></span></div>
+      <label style="display:flex;align-items:center;gap:10px;font-size:14px;padding:4px 0"><input type="checkbox" id="autoDl" style="width:20px;height:20px;accent-color:#8ddb8c"> auto-download new songs</label>
+      <div class="kv"><span>last update check</span><span id="mChk">—</span></div>
       <button class="btn" id="refresh">↻ refresh library</button>
       <button class="btn" id="signout">disconnect (keeps downloads)</button>
       <div class="cmt" style="font-size:12px;line-height:1.6">// install: Safari → Share → Add to Home Screen.<br>// downloads stay on this phone and play with no signal. Removing a download only frees space on the phone — the song stays in the library.</div>
@@ -230,17 +232,41 @@ async function checkOnline() {
   $('#addBtn').disabled = !ONLINE; $('#addBtn').style.opacity = ONLINE ? 1 : .4;
   return ONLINE;
 }
+let lastVersion = null, lastCheck = 0;
 async function loadLibrary() {
+  let fresh = false;
   if (ONLINE) {
     try {
-      const j = await (await api('/api/library')).json();
-      if (j.ok) { LIB = j.tracks; await kvSet('library', LIB); }
+      const [j, v] = await Promise.all([api('/api/library').then(r => r.json()), api('/api/version').then(r => r.json()).catch(() => ({}))]);
+      if (j.ok) { LIB = j.tracks; await kvSet('library', LIB); fresh = true; if (v.ok) lastVersion = v.version; }
     } catch (e) { }
   }
   if (!LIB.length) LIB = (await kvGet('library')) || [];
   LIB.sort((a, b) => a.artist.localeCompare(b.artist) || a.album.localeCompare(b.album) || (a.track - b.track) || a.title.localeCompare(b.title));
   DL = new Map((await listDownloadedMeta()).map(m => [m.p, m]));
   render();
+  if (fresh) await handleNewSongs();
+}
+
+// ── auto updates: new songs on the PC appear (and download) by themselves ──
+async function handleNewSongs() {
+  const known = await kvGet('known');            // paths seen before
+  const paths = LIB.map(t => t.p);
+  await kvSet('known', paths);
+  if (!known) return;                            // first sync: just remember what's there
+  const seen = new Set(known);
+  const added = LIB.filter(t => !seen.has(t.p));
+  if (!added.length) return;
+  toast(added.length === 1 ? `new song: ${added[0].title}` : `${added.length} new songs added`);
+  if (CFG.autoDl !== false) downloadMany(added.filter(t => !DL.has(t.p)));
+}
+async function checkForUpdates() {
+  if (!ONLINE) return;
+  try {
+    const j = await (await api('/api/version')).json();
+    lastCheck = Date.now();
+    if (j.ok && j.version !== lastVersion) await loadLibrary();
+  } catch (e) { }
 }
 
 // ── UI ──
@@ -455,18 +481,33 @@ $('#menuBtn').onclick = async () => {
   $('#mName').textContent = CFG.name || '—'; $('#mSrv').textContent = CFG.server || '—';
   const total = [...DL.values()].reduce((a, m) => a + (m.size || 0), 0);
   $('#mDl').textContent = `${DL.size} songs · ${mb(total)}`;
+  $('#autoDl').checked = CFG.autoDl !== false;
+  $('#mChk').textContent = lastCheck ? new Date(lastCheck).toLocaleTimeString() : '—';
   try { const e = await navigator.storage.estimate(); $('#mSt').textContent = `${mb(e.usage || 0)} used of ${mb(e.quota || 0)}`; } catch (e) { $('#mSt').textContent = '—'; }
   $('#menuSheet').classList.remove('hide');
 };
+$('#autoDl').onchange = e => { CFG.autoDl = e.target.checked; saveCfg(); };
 $('#refresh').onclick = async () => { $('#menuSheet').classList.add('hide'); await checkOnline(); await loadLibrary(); toast(ONLINE ? 'library refreshed' : 'offline'); };
 $('#signout').onclick = () => { if (!confirm('Disconnect from your PC? Downloads stay on this phone.')) return; delete CFG.token; saveCfg(); location.reload(); };
 
 // ── boot ──
+let polling = false;
+async function tick() {
+  const was = ONLINE; await checkOnline();
+  if (was !== ONLINE) { await loadLibrary(); toast(ONLINE ? 'back online' : 'offline — playing downloads'); }
+  else await checkForUpdates();
+}
 async function start() {
   $('#setup').classList.add('hide'); $('#app').classList.remove('hide');
   await checkOnline();
   MODE = ONLINE ? 'library' : 'offline';
   await loadLibrary();
+  if (!polling) {
+    polling = true;
+    setInterval(tick, 30000);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tick(); });
+    window.addEventListener('online', tick);
+  }
 }
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
@@ -478,7 +519,7 @@ async function start() {
     showSetup(); return;
   }
   await start();
-  setInterval(async () => { const was = ONLINE; await checkOnline(); if (was !== ONLINE) { await loadLibrary(); toast(ONLINE ? 'back online' : 'offline — playing downloads'); } }, 30000);
+
 })();
 </script>
 </body>

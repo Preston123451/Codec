@@ -395,13 +395,16 @@ fn handle(mut req: Request) {
 fn api(mut req: Request, method: &Method, path: &str, url: &str, user: &str) {
     match (method, path) {
         (Method::Get, "/api/whoami") => send_json(req, 200, &json!({ "ok": true, "name": user })),
+        // cheap change check for the phone: a fingerprint of the current library
+        (Method::Get, "/api/version") => {
+            use std::hash::{Hash, Hasher};
+            let txt = cached_library();
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            txt.hash(&mut h);
+            send_json(req, 200, &json!({ "ok": true, "version": format!("{:x}", h.finish()) }))
+        }
         (Method::Get, "/api/library") => {
-            let cached = LIBRARY_CACHE.lock().unwrap().clone();
-            let txt = cached.unwrap_or_else(|| {
-                let j = scan_library();
-                *LIBRARY_CACHE.lock().unwrap() = Some(j.clone());
-                j
-            });
+            let txt = cached_library();
             let v: Value = serde_json::from_str(&txt).unwrap_or_default();
             let tracks: Vec<Value> = v["tracks"]
                 .as_array()
@@ -464,6 +467,15 @@ fn api(mut req: Request, method: &Method, path: &str, url: &str, user: &str) {
         }
         _ => send_json(req, 404, &json!({ "ok": false })),
     }
+}
+
+fn cached_library() -> String {
+    let cached = LIBRARY_CACHE.lock().unwrap().clone();
+    cached.unwrap_or_else(|| {
+        let j = scan_library();
+        *LIBRARY_CACHE.lock().unwrap() = Some(j.clone());
+        j
+    })
 }
 
 fn mime_for(p: &Path) -> &'static str {
