@@ -174,6 +174,31 @@ fn qr_svg(text: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The PC's Tailscale HTTPS address (https://<machine>.<tailnet>.ts.net), if
+/// Tailscale is running and `tailscale serve` points at Codec's port.
+fn tailscale_url(port: u64) -> Option<String> {
+    let out = std::process::Command::new("tailscale").args(["status", "--json"]).output().ok()?;
+    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let dns = v["Self"]["DNSName"].as_str()?.trim_end_matches('.').to_string();
+    if dns.is_empty() {
+        return None;
+    }
+    let serve = std::process::Command::new("tailscale").args(["serve", "status"]).output().ok()?;
+    let txt = String::from_utf8_lossy(&serve.stdout);
+    txt.contains(&format!("127.0.0.1:{port}")).then(|| format!("https://{dns}"))
+}
+
+/// Tailnet devices (for showing whether the phone has joined).
+fn tailscale_peers() -> Vec<String> {
+    std::process::Command::new("tailscale")
+        .args(["status", "--json"])
+        .output()
+        .ok()
+        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+        .and_then(|v| v["Peer"].as_object().map(|m| m.values().filter_map(|p| p["HostName"].as_str().map(String::from)).collect()))
+        .unwrap_or_default()
+}
+
 pub fn status() -> Value {
     let c = config();
     let port = c["port"].as_u64().unwrap_or(7790);
@@ -187,9 +212,16 @@ pub fn status() -> Value {
     if let Some(h) = host {
         urls.push(format!("http://{h}.local:{port}"));
     }
+    let ts = tailscale_url(port);
+    // QR opens the iPhone app with the Tailscale address pre-filled.
+    let qr_target = ts
+        .as_ref()
+        .map(|u| format!("https://preston123451.github.io/Codec/?server={}", u))
+        .or(ip_url.clone());
     json!({
         "enabled": c["enabled"], "running": running, "pin": c["pin"], "port": port,
-        "urls": urls, "qr": ip_url.as_deref().map(qr_svg).unwrap_or_default(),
+        "tailscale": ts, "peers": tailscale_peers(), "appUrl": "https://preston123451.github.io/Codec/",
+        "urls": urls, "qr": qr_target.as_deref().map(qr_svg).unwrap_or_default(),
         "devices": TOKENS.lock().unwrap().values().cloned().collect::<Vec<_>>(),
     })
 }

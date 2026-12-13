@@ -1448,9 +1448,15 @@ function renderSettings(el) {
         h('span', { class: 'cmt' }, '  // let phones & other PCs at home listen and add music'))),
       st.enabled ? h('div', { style: 'display:flex;gap:22px;margin-top:12px;flex-wrap:wrap;align-items:flex-start' },
         st.qr ? h('div', { style: 'background:#fff;padding:8px;border-radius:8px;width:196px;height:196px', title: 'Scan with your iPhone camera' }, (() => { const d = h('div'); d.innerHTML = st.qr; const svg = d.firstElementChild; if (svg) { svg.setAttribute('width', '180'); svg.setAttribute('height', '180'); } return svg || d; })()) : '',
-        h('div', { class: 'codeblock', style: 'margin:0;flex:1;min-width:300px' },
-          h('div', null, h('span', { class: 'cmt' }, '// on any phone or computer on your home Wi-Fi, open:')),
-          ...st.urls.map(u => h('div', null, '  ', h('span', { class: 'str' }, u))),
+        h('div', { class: 'codeblock', style: 'margin:0;flex:1;min-width:300px;user-select:text' },
+          h('div', null, h('span', { class: 'cmt' }, '// iPhone app — Tailscale link (works anywhere, offline downloads):')),
+          st.tailscale
+            ? h('div', { style: 'font-size:15px' }, '  ', h('span', { class: 'str', style: 'font-weight:700' }, st.tailscale),
+                h('button', { class: 'iconbtn', title: 'Copy', style: 'display:inline-grid;vertical-align:middle;margin-left:6px', onclick: () => { navigator.clipboard?.writeText(st.tailscale); toast('Copied'); } }, ic('files', 'xs')))
+            : h('div', null, '  ', h('span', { class: 'cmt' }, 'not set up — run: sudo tailscale serve --bg 7790')),
+          st.tailscale ? h('div', { class: 'cmt', style: 'font-size:12px' }, `  // app: ${st.appUrl} · devices on your tailnet: ${st.peers?.length ? st.peers.join(', ') : 'none yet — sign the phone into the same Tailscale account'}`) : '',
+          h('div', { style: 'margin-top:8px' }, h('span', { class: 'cmt' }, '// home Wi-Fi only (browser, e.g. Dad\'s PC):')),
+          ...st.urls.map(u => h('div', null, '  ', h('span', { class: 'ty' }, u))),
           h('div', { style: 'margin-top:8px' }, h('span', { class: 'cmt' }, '// household PIN: '), h('span', { class: 'num', style: 'font-size:18px;letter-spacing:.15em' }, st.pin)),
           h('div', { class: 'cmt' }, `// status: ${st.running ? '● running' : '○ not running'}${st.devices?.length ? ' · signed-in devices: ' + [...new Set(st.devices)].join(', ') : ''}`),
           h('div', { class: 'row', style: 'margin-top:10px' },

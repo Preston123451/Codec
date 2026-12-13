@@ -1,6 +1,6 @@
 // Codec web app: keep the app itself available offline. Music lives in
 // IndexedDB (see index.html); API requests to the PC are never cached here.
-const CACHE = 'codec-shell-v1';
+const CACHE = 'codec-shell-v2';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => {

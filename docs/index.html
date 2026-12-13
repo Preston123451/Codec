@@ -246,7 +246,8 @@ async function loadLibrary() {
 // ── UI ──
 function showSetup() {
   $('#app').classList.add('hide'); $('#setup').classList.remove('hide');
-  $('#srv').value = CFG.server || ''; $('#name').value = CFG.name || '';
+  const qs = new URLSearchParams(location.search).get('server');
+  $('#srv').value = CFG.server || qs || ''; $('#name').value = CFG.name || '';
 }
 $('#go').onclick = async () => {
   let srv = $('#srv').value.trim().replace(/\/+$/, '');
@@ -262,7 +263,7 @@ $('#go').onclick = async () => {
     $('#pin').value = '';
     start();
   } catch (e) {
-    $('#err').textContent = '✗ ' + (e.message === 'Load failed' || e.message === 'Failed to fetch' ? 'can\'t reach your PC — is Tailscale on and Codec open with home sharing?' : e.message);
+    $('#err').textContent = '✗ ' + (e.message === 'Load failed' || e.message === 'Failed to fetch' ? 'can\'t reach your PC. Check: Tailscale is on, signed into the SAME account as the PC (your PC shows up in the Tailscale app), and Codec is open with home sharing on.' : e.message);
   } finally { $('#go').disabled = false; }
 };
 
