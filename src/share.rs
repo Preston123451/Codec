@@ -23,6 +23,24 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 const REMOTE_HTML: &str = include_str!("../ui/remote.html");
 const ICON: &[u8] = include_bytes!("../assets/codec.svg");
 const MAX_UPLOAD: u64 = 1 << 30; // 1 GiB per file
+/// Web origins allowed to call the API (the Codec iPhone web app on GitHub Pages).
+const DEFAULT_ORIGINS: &[&str] = &["https://preston123451.github.io"];
+
+thread_local! {
+    // Each request is handled on its own thread, so the allowed CORS origin
+    // for the current request can live here.
+    static CORS_ORIGIN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn finish<R: Read>(req: Request, mut resp: Response<R>) {
+    if let Some(o) = CORS_ORIGIN.with(|c| c.borrow().clone()) {
+        resp.add_header(header("Access-Control-Allow-Origin", &o));
+        resp.add_header(header("Access-Control-Allow-Credentials", "true"));
+        resp.add_header(header("Vary", "Origin"));
+        resp.add_header(header("Access-Control-Expose-Headers", "Content-Range, Content-Length"));
+    }
+    let _ = req.respond(resp);
+}
 
 /// Bumped whenever the library changes from a remote upload; the desktop UI polls it.
 pub static LIB_VERSION: AtomicU64 = AtomicU64::new(0);
@@ -184,7 +202,8 @@ fn glib_hostname() -> Option<String> {
 
 fn is_home_network(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v) => v.is_private() || v.is_loopback() || v.is_link_local(),
+        // 100.64.0.0/10 = Tailscale / CGNAT addresses (your private tailnet)
+        IpAddr::V4(v) => v.is_private() || v.is_loopback() || v.is_link_local() || (v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 64),
         IpAddr::V6(v) => {
             if let Some(m) = v.to_ipv4_mapped() {
                 return m.is_private() || m.is_loopback() || m.is_link_local();
@@ -204,7 +223,7 @@ fn send_json(req: Request, code: u16, v: &Value) {
         .with_status_code(StatusCode(code))
         .with_header(header("Content-Type", "application/json"))
         .with_header(header("Cache-Control", "no-store"));
-    let _ = req.respond(r);
+    finish(req, r);
 }
 
 fn query(url: &str, key: &str) -> Option<String> {
@@ -243,15 +262,20 @@ fn token_of(req: &Request) -> Option<String> {
         })
 }
 
-fn who(req: &Request) -> Option<String> {
-    let t = token_of(req)?;
+fn who(req: &Request, url: &str) -> Option<String> {
+    let bearer = req
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Authorization"))
+        .and_then(|h| h.value.as_str().strip_prefix("Bearer ").map(|s| s.trim().to_string()));
+    let t = bearer.or_else(|| token_of(req)).or_else(|| query(url, "t"))?;
     TOKENS.lock().unwrap().get(&t).cloned()
 }
 
 fn handle(mut req: Request) {
     let remote = req.remote_addr().map(|a| a.ip());
     if !remote.is_some_and(is_home_network) {
-        let _ = req.respond(Response::from_string("home network only").with_status_code(StatusCode(403)));
+        finish(req, Response::from_string("home network only").with_status_code(StatusCode(403)));
         return;
     }
     let ip = remote.unwrap();
@@ -259,15 +283,32 @@ fn handle(mut req: Request) {
     let path = url.split('?').next().unwrap_or("/").to_string();
     let method = req.method().clone();
 
+    let origin = req.headers().iter().find(|h| h.field.equiv("Origin")).map(|h| h.value.as_str().to_string());
+    let allowed: Vec<String> = config()["allowOrigins"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .unwrap_or_else(|| DEFAULT_ORIGINS.iter().map(|s| s.to_string()).collect());
+    let ok_origin = origin.filter(|o| allowed.iter().any(|a| a == o));
+    CORS_ORIGIN.with(|c| *c.borrow_mut() = ok_origin.clone());
+    if method == Method::Options {
+        let mut r = Response::empty(StatusCode(204));
+        if ok_origin.is_some() {
+            r.add_header(header("Access-Control-Allow-Methods", "GET, POST, OPTIONS"));
+            r.add_header(header("Access-Control-Allow-Headers", "Authorization, Content-Type, Range"));
+            r.add_header(header("Access-Control-Max-Age", "86400"));
+        }
+        return finish(req, r);
+    }
+
     match (&method, path.as_str()) {
         (Method::Get, "/") => {
             let r = Response::from_string(REMOTE_HTML)
                 .with_header(header("Content-Type", "text/html; charset=utf-8"))
                 .with_header(header("Cache-Control", "no-store"));
-            let _ = req.respond(r);
+            finish(req, r);
         }
         (Method::Get, "/icon.svg") => {
-            let _ = req.respond(Response::from_data(ICON).with_header(header("Content-Type", "image/svg+xml")));
+            finish(req, Response::from_data(ICON).with_header(header("Content-Type", "image/svg+xml")));
         }
         (Method::Post, "/api/login") => {
             {
@@ -295,10 +336,10 @@ fn handle(mut req: Request) {
                     t.insert(tok.clone(), name.clone());
                     save_tokens(&t);
                 }
-                let r = Response::from_string(json!({ "ok": true, "name": name }).to_string())
+                let r = Response::from_string(json!({ "ok": true, "name": name, "token": tok }).to_string())
                     .with_header(header("Content-Type", "application/json"))
                     .with_header(header("Set-Cookie", &format!("codec_t={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000")));
-                let _ = req.respond(r);
+                finish(req, r);
             } else {
                 let mut f = FAILS.lock().unwrap();
                 let e = f.entry(ip).or_insert((0, Instant::now()));
@@ -308,13 +349,13 @@ fn handle(mut req: Request) {
             }
         }
         _ if path.starts_with("/api/") => {
-            let Some(user) = who(&req) else {
+            let Some(user) = who(&req, &url) else {
                 return send_json(req, 401, &json!({ "ok": false, "error": "sign in" }));
             };
             api(req, &method, &path, &url, &user);
         }
         _ => {
-            let _ = req.respond(Response::from_string("not found").with_status_code(StatusCode(404)));
+            finish(req, Response::from_string("not found").with_status_code(StatusCode(404)));
         }
     }
 }
@@ -351,7 +392,7 @@ fn api(mut req: Request, method: &Method, path: &str, url: &str, user: &str) {
         },
         (Method::Get, "/api/cover") => match query(url, "p").and_then(|p| cover_bytes(Path::new(&p))) {
             Some((b, m)) => {
-                let _ = req.respond(Response::from_data(b).with_header(header("Content-Type", &m)).with_header(header("Cache-Control", "max-age=86400")));
+                finish(req, Response::from_data(b).with_header(header("Content-Type", &m)).with_header(header("Cache-Control", "max-age=86400")));
             }
             None => send_json(req, 404, &json!({ "ok": false })),
         },
@@ -428,7 +469,7 @@ fn serve_file(req: Request, p: &Path) {
             (s, e)
         };
         if start > end || start >= len {
-            let _ = req.respond(
+            finish(req, 
                 Response::empty(StatusCode(416)).with_header(header("Content-Range", &format!("bytes */{len}"))),
             );
             return;
@@ -448,7 +489,7 @@ fn serve_file(req: Request, p: &Path) {
             Some(n as usize),
             None,
         );
-        let _ = req.respond(resp);
+        finish(req, resp);
     } else {
         let resp = Response::new(
             StatusCode(200),
@@ -457,6 +498,6 @@ fn serve_file(req: Request, p: &Path) {
             Some(len as usize),
             None,
         );
-        let _ = req.respond(resp);
+        finish(req, resp);
     }
 }

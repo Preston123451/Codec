@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Codec">
+<meta name="theme-color" content="#0b0f17">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<title>Codec</title>
+<style>
+:root { --hot:#6cb6ff; --cool:#8ddb8c; --warm:#c792ea; --base:#0b0f17; --panel:#141a24; --deep:#070a10; --text:#e2e8f0; --dim:#6b7689; --num:#dfb8f2; --type:#a5d2ff; --line:rgba(226,232,240,.09); --line2:rgba(226,232,240,.16);
+  --font: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--base); color: var(--text); font: 14px/1.5 var(--font); overscroll-behavior: none; }
+body { display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); -webkit-user-select: none; user-select: none; }
+button, input { font: inherit; color: inherit; }
+.hide { display: none !important; }
+.cmt { color: var(--dim); } .kw { color: var(--warm); } .fn { color: var(--hot); } .str { color: var(--cool); }
+.input { width: 100%; height: 44px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line2); background: var(--deep); outline: none; font-size: 16px; -webkit-user-select: text; user-select: text; }
+.input:focus { border-color: var(--hot); }
+.btn { height: 44px; border-radius: 8px; border: 1px solid var(--line2); background: var(--panel); padding: 0 16px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.btn.pri { background: var(--hot); color: var(--deep); border-color: var(--hot); }
+.btn.sm { height: 32px; padding: 0 12px; font-size: 13px; }
+.err { color: #ff8b8b; min-height: 20px; font-size: 13px; }
+
+/* setup */
+#setup { flex: 1; overflow-y: auto; display: grid; place-items: center; padding: 24px; }
+.box { width: min(400px, 100%); background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; overflow: hidden; }
+.box .hd { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.box .bd { padding: 18px 16px; display: flex; flex-direction: column; gap: 12px; }
+.brand { display: flex; gap: 12px; align-items: center; }
+.brand img { width: 52px; height: 52px; border-radius: 12px; }
+label.l { font-size: 12px; color: var(--dim); margin-bottom: -6px; }
+
+/* app */
+#app { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+header { padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--deep); }
+.top { display: flex; align-items: center; gap: 10px; }
+.top img { width: 28px; height: 28px; border-radius: 7px; }
+.top .t { font-weight: 800; font-size: 17px; flex: 1; }
+.net { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line2); color: var(--dim); }
+.net.on { color: var(--cool); border-color: rgba(141,219,140,.4); }
+.net.off { color: var(--num); border-color: rgba(223,184,242,.4); }
+.search { margin-top: 8px; }
+.search .input { height: 38px; }
+.tabs { display: flex; gap: 4px; margin-top: 8px; overflow-x: auto; }
+.tabs div { padding: 6px 12px; border-radius: 999px; color: var(--dim); font-size: 13px; white-space: nowrap; }
+.tabs div.on { color: var(--deep); background: var(--cool); font-weight: 700; }
+.bar2 { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--dim); }
+.bar2 .grow { flex: 1; }
+#list { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.row { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--line); }
+.row:active { background: rgba(108,182,255,.08); }
+.row.playing .rt { color: var(--cool); }
+.row.na { opacity: .38; }
+.art { width: 44px; height: 44px; border-radius: 6px; background: var(--panel); flex: none; overflow: hidden; display: grid; place-items: center; color: var(--dim); }
+.art img { width: 100%; height: 100%; object-fit: cover; }
+.rx { min-width: 0; flex: 1; }
+.rt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.rs { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--type); font-size: 12px; }
+.dl { width: 44px; height: 44px; border: 0; background: none; color: var(--dim); font-size: 12px; flex: none; display: grid; place-items: center; }
+.dl.done { color: var(--cool); }
+.dl svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.group { padding: 14px 14px 6px; color: var(--dim); font-size: 12px; display: flex; align-items: center; gap: 8px; }
+.group .grow { flex: 1; }
+.empty { padding: 34px 22px; color: var(--dim); text-align: center; line-height: 1.8; white-space: pre-line; }
+
+/* player */
+#player { border-top: 1px solid var(--line2); background: var(--panel); padding: 8px 14px calc(8px + env(safe-area-inset-bottom)); }
+.np { display: flex; align-items: center; gap: 12px; }
+.ctl { display: flex; align-items: center; }
+.pb { width: 44px; height: 44px; border: 0; background: none; display: grid; place-items: center; border-radius: 50%; }
+.pb.main { background: var(--text); color: var(--deep); }
+.pb svg { width: 20px; height: 20px; fill: currentColor; }
+.prog { display: flex; align-items: center; gap: 10px; margin-top: 4px; font-size: 11px; color: var(--num); }
+.pbar { flex: 1; height: 24px; display: flex; align-items: center; }
+.pbar .tr { width: 100%; height: 4px; border-radius: 2px; background: var(--line2); overflow: hidden; }
+.pbar .fl { height: 100%; width: 0; background: var(--cool); }
+
+/* sheets */
+.sheet { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: flex-end; z-index: 10; }
+.sheet .box { width: 100%; border-radius: 14px 14px 0 0; padding-bottom: env(safe-area-inset-bottom); max-height: 90vh; overflow-y: auto; }
+.up { font-size: 12px; max-height: 36vh; overflow-y: auto; background: var(--deep); border-radius: 8px; padding: 8px 10px; line-height: 1.7; }
+.ok { color: var(--cool); } .bad { color: #ff8b8b; }
+.toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(130px + env(safe-area-inset-bottom)); background: var(--panel); border: 1px solid var(--line2); border-left: 3px solid var(--cool); padding: 8px 14px; border-radius: 8px; z-index: 20; max-width: 90vw; }
+.kv { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.kv span:last-child { color: var(--str); text-align: right; word-break: break-all; }
+</style>
+</head>
+<body>
+
+<!-- first-run: connect to the home PC -->
+<div id="setup" class="hide">
+  <div class="box">
+    <div class="hd"><span class="cmt">$</span> <span class="fn">codec</span> <span class="kw">connect</span></div>
+    <div class="bd">
+      <div class="brand"><img src="icons/icon-192.png" alt=""><div><div style="font-size:20px;font-weight:800">Codec</div><div class="cmt" style="font-size:12px">// your music, offline</div></div></div>
+      <label class="l">your PC's Tailscale address</label>
+      <input id="srv" class="input" placeholder="https://your-pc.your-tailnet.ts.net" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="url">
+      <label class="l">your name</label>
+      <input id="name" class="input" placeholder="Preston" maxlength="32">
+      <label class="l">household PIN</label>
+      <input id="pin" class="input" placeholder="6 digits" inputmode="numeric" maxlength="6">
+      <div id="err" class="err"></div>
+      <button id="go" class="btn pri">connect</button>
+      <div class="cmt" style="font-size:12px;line-height:1.6">// address + PIN: Codec on your PC → settings → homeSharing.<br>// Tailscale must be on (only when connecting / adding music).</div>
+    </div>
+  </div>
+</div>
+
+<div id="app" class="hide">
+  <header>
+    <div class="top"><img src="icons/icon-192.png" alt=""><div class="t">Codec</div>
+      <span id="net" class="net">…</span>
+      <button id="menuBtn" class="btn sm" aria-label="menu">⋯</button></div>
+    <div class="search"><input id="q" class="input" placeholder="/ search" type="search" autocapitalize="off"></div>
+    <div class="tabs">
+      <div data-m="offline">downloaded</div><div data-m="library">library</div><div data-m="artists">artists</div><div data-m="new">recently added</div>
+    </div>
+  </header>
+  <div class="bar2"><span id="info"></span><span class="grow"></span><button id="dlAll" class="btn sm">↓ download all</button><button id="addBtn" class="btn sm pri">+ add</button></div>
+  <div id="list"></div>
+  <div id="player">
+    <div class="np">
+      <div class="art" id="pArt">♪</div>
+      <div class="rx"><div class="rt" id="pT">nothing playing</div><div class="rs" id="pA">// tap a song</div></div>
+      <div class="ctl">
+        <button class="pb" id="prev" aria-label="previous"><svg viewBox="0 0 24 24"><path d="M19 5.5v13a.7.7 0 0 1-1.1.6l-9.4-6.5a.7.7 0 0 1 0-1.2l9.4-6.6A.7.7 0 0 1 19 5.5z"/><rect x="4.5" y="5" width="2.5" height="14" rx="1"/></svg></button>
+        <button class="pb main" id="play" aria-label="play"><svg viewBox="0 0 24 24"><path id="playIco" d="M7 4.5v15a.8.8 0 0 0 1.2.7l12-7.5a.8.8 0 0 0 0-1.4l-12-7.5A.8.8 0 0 0 7 4.5z"/></svg></button>
+        <button class="pb" id="next" aria-label="next"><svg viewBox="0 0 24 24"><path d="M5 5.5v13a.7.7 0 0 0 1.1.6l9.4-6.5a.7.7 0 0 0 0-1.2L6.1 4.9A.7.7 0 0 0 5 5.5z"/><rect x="17" y="5" width="2.5" height="14" rx="1"/></svg></button>
+      </div>
+    </div>
+    <div class="prog"><span id="cur">0:00</span><div class="pbar" id="pbar"><div class="tr"><div class="fl" id="fill"></div></div></div><span id="dur">0:00</span></div>
+  </div>
+</div>
+
+<!-- add music (online only) -->
+<div id="addSheet" class="sheet hide">
+  <div class="box">
+    <div class="hd"><span class="kw">add</span> <span class="fn">music</span> <span class="cmt">--to-library</span></div>
+    <div class="bd">
+      <div class="cmt" style="font-size:13px">Pick songs you own (from Files). They're copied to the Codec library on your PC — everyone can listen, nobody can delete.</div>
+      <input id="files" type="file" multiple accept="audio/*,.mp3,.flac,.m4a,.aac,.ogg,.opus,.wav" class="hide">
+      <button class="btn pri" id="pick">choose files…</button>
+      <div class="up hide" id="upLog"></div>
+      <button class="btn" data-close>done</button>
+    </div>
+  </div>
+</div>
+
+<!-- menu -->
+<div id="menuSheet" class="sheet hide">
+  <div class="box">
+    <div class="hd"><span class="fn">settings</span><span class="cmt">.json</span></div>
+    <div class="bd">
+      <div class="kv"><span>signed in as</span><span id="mName"></span></div>
+      <div class="kv"><span>PC</span><span id="mSrv"></span></div>
+      <div class="kv"><span>downloaded</span><span id="mDl"></span></div>
+      <div class="kv"><span>phone storage</span><span id="mSt"></span></div>
+      <button class="btn" id="refresh">↻ refresh library</button>
+      <button class="btn" id="signout">disconnect (keeps downloads)</button>
+      <div class="cmt" style="font-size:12px;line-height:1.6">// install: Safari → Share → Add to Home Screen.<br>// downloads stay on this phone and play with no signal. Removing a download only frees space on the phone — the song stays in the library.</div>
+      <button class="btn" data-close>close</button>
+    </div>
+  </div>
+</div>
+
+<audio id="audio" preload="auto" playsinline></audio>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const fmt = s => { if (!isFinite(s) || s <= 0) return '0:00'; s = Math.round(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const mb = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB';
+function toast(msg) { const t = el('div', 'toast', msg); document.body.append(t); setTimeout(() => t.remove(), 2600); }
+const audio = $('#audio');
+const CFG = JSON.parse(localStorage.getItem('codec.cfg') || '{}');   // { server, token, name }
+const saveCfg = () => localStorage.setItem('codec.cfg', JSON.stringify(CFG));
+
+// ── IndexedDB: downloaded songs (audio + cover blobs) and cached library ──
+let db;
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('codec', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('songs', { keyPath: 'p' }); r.result.createObjectStore('kv'); };
+    r.onsuccess = () => { db = r.result; res(); };
+    r.onerror = () => rej(r.error);
+  });
+}
+const tx = (store, mode, fn) => new Promise((res, rej) => {
+  const t = db.transaction(store, mode); const s = t.objectStore(store); let out;
+  Promise.resolve(fn(s)).then(v => { out = v; });
+  t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+});
+const req2p = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const kvGet = k => tx('kv', 'readonly', s => req2p(s.get(k)));
+const kvSet = (k, v) => tx('kv', 'readwrite', s => { s.put(v, k); });
+const putSong = rec => tx('songs', 'readwrite', s => { s.put(rec); });
+const delSong = p => tx('songs', 'readwrite', s => { s.delete(p); });
+const getSong = p => tx('songs', 'readonly', s => req2p(s.get(p)));
+async function listDownloadedMeta() {
+  // metadata only (blobs stay on disk until played)
+  return tx('songs', 'readonly', s => new Promise(res => {
+    const out = []; const c = s.openCursor();
+    c.onsuccess = () => { const cur = c.result; if (!cur) return res(out); const { blob, coverBlob, ...m } = cur.value; m.size = blob?.size || 0; m.hasCover = !!coverBlob; out.push(m); cur.continue(); };
+  }));
+}
+
+// ── state ──
+let LIB = [], DL = new Map(), ONLINE = false, MODE = 'library', QUEUE = [], POS = -1, objUrl = null;
+const coverUrls = new Map();
+const api = (path, opts = {}) => fetch(CFG.server + path, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + CFG.token } });
+const streamUrl = t => `${CFG.server}/api/file?p=${encodeURIComponent(t.p)}&t=${CFG.token}`;
+const remoteCover = t => `${CFG.server}/api/cover?p=${encodeURIComponent(t.p)}&t=${CFG.token}`;
+
+async function checkOnline() {
+  if (!CFG.server || !CFG.token) return false;
+  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 4000);
+  try {
+    const r = await api('/api/whoami', { signal: ctl.signal });
+    if (r.status === 401) { toast('PIN changed — connect again'); showSetup(); return false; }
+    ONLINE = r.ok;
+  } catch (e) { ONLINE = false; } finally { clearTimeout(tm); }
+  const n = $('#net'); n.textContent = ONLINE ? '● online' : '○ offline'; n.className = 'net ' + (ONLINE ? 'on' : 'off');
+  $('#addBtn').disabled = !ONLINE; $('#addBtn').style.opacity = ONLINE ? 1 : .4;
+  return ONLINE;
+}
+async function loadLibrary() {
+  if (ONLINE) {
+    try {
+      const j = await (await api('/api/library')).json();
+      if (j.ok) { LIB = j.tracks; await kvSet('library', LIB); }
+    } catch (e) { }
+  }
+  if (!LIB.length) LIB = (await kvGet('library')) || [];
+  LIB.sort((a, b) => a.artist.localeCompare(b.artist) || a.album.localeCompare(b.album) || (a.track - b.track) || a.title.localeCompare(b.title));
+  DL = new Map((await listDownloadedMeta()).map(m => [m.p, m]));
+  render();
+}
+
+// ── UI ──
+function showSetup() {
+  $('#app').classList.add('hide'); $('#setup').classList.remove('hide');
+  $('#srv').value = CFG.server || ''; $('#name').value = CFG.name || '';
+}
+$('#go').onclick = async () => {
+  let srv = $('#srv').value.trim().replace(/\/+$/, '');
+  if (srv && !/^https?:\/\//.test(srv)) srv = 'https://' + srv;
+  const name = $('#name').value.trim(), pin = $('#pin').value.trim();
+  if (!srv) return $('#srv').focus(); if (!name) return $('#name').focus(); if (!pin) return $('#pin').focus();
+  $('#err').textContent = ''; $('#go').disabled = true;
+  try {
+    const r = await fetch(srv + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, pin }) });
+    const j = await r.json();
+    if (!j.ok || !j.token) throw new Error(j.error || 'failed');
+    Object.assign(CFG, { server: srv, token: j.token, name: j.name }); saveCfg();
+    $('#pin').value = '';
+    start();
+  } catch (e) {
+    $('#err').textContent = '✗ ' + (e.message === 'Load failed' || e.message === 'Failed to fetch' ? 'can\'t reach your PC — is Tailscale on and Codec open with home sharing?' : e.message);
+  } finally { $('#go').disabled = false; }
+};
+
+function allTracks() {
+  // library + any downloaded songs the cached library doesn't know about
+  const seen = new Set(LIB.map(t => t.p));
+  return LIB.concat([...DL.values()].filter(m => !seen.has(m.p)));
+}
+function filtered(list) {
+  const q = $('#q').value.toLowerCase().trim();
+  return q ? list.filter(t => (t.title + ' ' + t.artist + ' ' + (t.album || '')).toLowerCase().includes(q)) : list;
+}
+const playable = t => DL.has(t.p) || ONLINE;
+const ICON_DL = '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>';
+const ICON_OK = '<svg viewBox="0 0 24 24"><path d="M5 12l4 4 10-10"/></svg>';
+const downloading = new Map();
+
+function songRow(t, list, i) {
+  const r = el('div', 'row' + (QUEUE[POS]?.p === t.p ? ' playing' : '') + (playable(t) ? '' : ' na'));
+  r.dataset.p = t.p;
+  const a = el('div', 'art', '♪'); setCover(a, t);
+  const x = el('div', 'rx'); x.append(el('div', 'rt', t.title), el('div', 'rs', t.artist + (t.album ? ' · ' + t.album : '') + (MODE === 'new' && t.addedBy ? ' · added by ' + t.addedBy : '')));
+  const b = el('button', 'dl'); updateDlBtn(b, t);
+  b.onclick = e => { e.stopPropagation(); DL.has(t.p) ? removeDownload(t) : download(t); };
+  r.append(a, x, el('div', 'cmt', fmt(t.duration)), b);
+  r.onclick = () => { if (!playable(t)) return toast('offline — download songs while connected'); playList(list, i); };
+  return r;
+}
+function updateDlBtn(b, t) {
+  const d = downloading.get(t.p);
+  if (d != null) { b.className = 'dl'; b.textContent = d + '%'; }
+  else if (DL.has(t.p)) { b.className = 'dl done'; b.innerHTML = ICON_OK; b.setAttribute('aria-label', 'downloaded — tap to remove from phone'); }
+  else { b.className = 'dl'; b.innerHTML = ICON_DL; b.setAttribute('aria-label', 'download'); b.style.visibility = ONLINE ? '' : 'hidden'; }
+}
+async function setCover(a, t) {
+  if (DL.get(t.p)?.hasCover) {
+    let u = coverUrls.get(t.p);
+    if (!u) { const rec = await getSong(t.p); if (rec?.coverBlob) { u = URL.createObjectURL(rec.coverBlob); coverUrls.set(t.p, u); } }
+    if (u) { const img = el('img'); img.src = u; a.replaceChildren(img); }
+  } else if (t.cover && ONLINE) {
+    const img = el('img'); img.loading = 'lazy'; img.src = remoteCover(t); img.onerror = () => img.remove(); a.replaceChildren(img);
+  }
+}
+function render() {
+  document.querySelectorAll('.tabs div').forEach(d => d.classList.toggle('on', d.dataset.m === MODE));
+  const L = $('#list'); L.replaceChildren();
+  let list;
+  if (MODE === 'offline') list = filtered([...DL.values()].sort((a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title)));
+  else if (MODE === 'new') list = filtered(allTracks().filter(t => t.shared && t.addedBy)).reverse().slice(0, 150);
+  else list = filtered(allTracks());
+  const total = [...DL.values()].reduce((a, m) => a + (m.size || 0), 0);
+  $('#info').textContent = `${DL.size} downloaded · ${mb(total)}`;
+  $('#dlAll').style.display = ONLINE && MODE !== 'offline' && list.some(t => !DL.has(t.p)) ? '' : 'none';
+  $('#dlAll').onclick = () => downloadMany(list.filter(t => !DL.has(t.p)));
+  if (!list.length) {
+    L.append(el('div', 'empty', MODE === 'offline'
+      ? 'No downloads yet.\nOpen “library” while connected and tap ↓ on songs (or “download all”) to keep them on this phone.'
+      : ONLINE ? 'The library is empty.\nTap “+ add” to add songs you own.' : 'Offline — showing the last library I saw.\nConnect Tailscale to refresh.'));
+    return;
+  }
+  if (MODE === 'artists') {
+    const by = new Map();
+    for (const t of list) { if (!by.has(t.artist)) by.set(t.artist, []); by.get(t.artist).push(t); }
+    for (const [artist, ts] of by) {
+      const g = el('div', 'group'); g.append(el('span', null, `// ${artist} (${ts.length})`), el('span', 'grow'));
+      if (ONLINE && ts.some(t => !DL.has(t.p))) { const b = el('button', 'btn sm', '↓ all'); b.onclick = () => downloadMany(ts.filter(t => !DL.has(t.p))); g.append(b); }
+      L.append(g);
+      ts.forEach((t, i) => L.append(songRow(t, ts, i)));
+    }
+  } else list.forEach((t, i) => L.append(songRow(t, list, i)));
+}
+function refreshRow(p) {
+  const r = document.querySelector(`.row[data-p="${CSS.escape(p)}"]`);
+  if (r) { const t = allTracks().find(x => x.p === p); if (t) { updateDlBtn(r.querySelector('.dl'), t); r.classList.toggle('na', !playable(t)); } }
+}
+$('#q').addEventListener('input', render);
+document.querySelectorAll('.tabs div').forEach(d => d.onclick = () => { MODE = d.dataset.m; render(); });
+
+// ── downloads ──
+async function download(t) {
+  if (!ONLINE || downloading.has(t.p) || DL.has(t.p)) return;
+  if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+  downloading.set(t.p, 0); refreshRow(t.p);
+  try {
+    const r = await api('/api/file?p=' + encodeURIComponent(t.p));
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const len = +r.headers.get('Content-Length') || 0;
+    const reader = r.body.getReader(); const chunks = []; let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      chunks.push(value); got += value.length;
+      if (len) { const pct = Math.floor(got / len * 100); if (pct !== downloading.get(t.p)) { downloading.set(t.p, pct); refreshRow(t.p); } }
+    }
+    const blob = new Blob(chunks, { type: r.headers.get('Content-Type') || 'audio/mpeg' });
+    let coverBlob = null;
+    if (t.cover) { try { const c = await api('/api/cover?p=' + encodeURIComponent(t.p)); if (c.ok) coverBlob = await c.blob(); } catch (e) { } }
+    const { size, hasCover, ...meta } = t;
+    await putSong({ ...meta, blob, coverBlob, savedAt: Date.now() });
+    DL.set(t.p, { ...meta, size: blob.size, hasCover: !!coverBlob });
+  } catch (e) { toast(`✗ ${t.title}: ${e.message}`); }
+  downloading.delete(t.p); refreshRow(t.p);
+  $('#info').textContent = `${DL.size} downloaded · ${mb([...DL.values()].reduce((a, m) => a + (m.size || 0), 0))}`;
+}
+async function downloadMany(list) {
+  if (!list.length) return;
+  toast(`downloading ${list.length} song${list.length === 1 ? '' : 's'}…`);
+  for (const t of list) { if (!ONLINE) break; await download(t); }
+  toast('downloads finished'); render();
+}
+async function removeDownload(t) {
+  if (!confirm(`Remove "${t.title}" from this phone?\n(It stays in the library — you can download it again.)`)) return;
+  await delSong(t.p); DL.delete(t.p);
+  const u = coverUrls.get(t.p); if (u) { URL.revokeObjectURL(u); coverUrls.delete(t.p); }
+  render();
+}
+
+// ── player ──
+const PLAY = 'M7 4.5v15a.8.8 0 0 0 1.2.7l12-7.5a.8.8 0 0 0 0-1.4l-12-7.5A.8.8 0 0 0 7 4.5z';
+const PAUSE = 'M6 4h4v16H6zM14 4h4v16h-4z';
+function playList(list, i) { QUEUE = list.filter(playable); POS = Math.max(0, QUEUE.indexOf(list[i])); startTrack(); }
+async function startTrack() {
+  const t = QUEUE[POS]; if (!t) return;
+  if (objUrl) { URL.revokeObjectURL(objUrl); objUrl = null; }
+  if (DL.has(t.p)) { const rec = await getSong(t.p); objUrl = URL.createObjectURL(rec.blob); audio.src = objUrl; }
+  else audio.src = streamUrl(t);
+  audio.play().catch(() => {});
+  $('#pT').textContent = t.title; $('#pA').textContent = t.artist;
+  const a = $('#pArt'); a.textContent = '♪'; setCover(a, t);
+  if ('mediaSession' in navigator) {
+    let art = [];
+    const cu = coverUrls.get(t.p) || (t.cover && ONLINE ? remoteCover(t) : null);
+    if (cu) art = [{ src: cu, sizes: '512x512' }];
+    navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album || '', artwork: art });
+  }
+  document.querySelectorAll('.row').forEach(r => r.classList.toggle('playing', r.dataset.p === t.p));
+}
+const next = () => { if (POS + 1 < QUEUE.length) { POS++; startTrack(); } };
+const prev = () => { if (audio.currentTime > 3) audio.currentTime = 0; else if (POS > 0) { POS--; startTrack(); } };
+$('#play').onclick = () => {
+  if (!QUEUE.length) { const l = (MODE === 'offline' ? [...DL.values()] : allTracks()).filter(playable); if (l.length) playList(l, 0); return; }
+  audio.paused ? audio.play() : audio.pause();
+};
+$('#next').onclick = next; $('#prev').onclick = prev;
+audio.onended = next;
+audio.onerror = () => { if (QUEUE[POS]) { toast(`can't play ${QUEUE[POS].title}`); setTimeout(next, 800); } };
+audio.onplay = audio.onpause = () => $('#playIco').setAttribute('d', audio.paused ? PLAY : PAUSE);
+audio.ontimeupdate = () => { $('#cur').textContent = fmt(audio.currentTime); $('#dur').textContent = fmt(audio.duration); $('#fill').style.width = (audio.duration ? audio.currentTime / audio.duration * 100 : 0) + '%'; };
+$('#pbar').onclick = e => { const r = e.currentTarget.getBoundingClientRect(); if (audio.duration) audio.currentTime = (e.clientX - r.left) / r.width * audio.duration; };
+if ('mediaSession' in navigator) {
+  const m = navigator.mediaSession;
+  m.setActionHandler('play', () => audio.play()); m.setActionHandler('pause', () => audio.pause());
+  m.setActionHandler('nexttrack', next); m.setActionHandler('previoustrack', prev);
+  try { m.setActionHandler('seekto', d => audio.currentTime = d.seekTime); } catch (e) { }
+}
+
+// ── add music (online only) ──
+$('#addBtn').onclick = () => { if (!ONLINE) return toast('adding music needs a connection to your PC'); $('#addSheet').classList.remove('hide'); };
+$('#pick').onclick = () => $('#files').click();
+$('#files').onchange = async e => {
+  const files = [...e.target.files]; e.target.value = '';
+  if (!files.length) return;
+  const log = $('#upLog'); log.classList.remove('hide');
+  let added = 0;
+  for (const f of files) {
+    const line = el('div', null, `… ${f.name}`); log.append(line); log.scrollTop = log.scrollHeight;
+    try {
+      const r = await new Promise((res, rej) => {
+        const x = new XMLHttpRequest();
+        x.open('POST', CFG.server + '/api/upload?name=' + encodeURIComponent(f.name));
+        x.setRequestHeader('Authorization', 'Bearer ' + CFG.token);
+        x.upload.onprogress = ev => { if (ev.lengthComputable) line.textContent = `${Math.round(ev.loaded / ev.total * 100)}% ${f.name}`; };
+        x.onload = () => { try { res(JSON.parse(x.responseText)); } catch (err) { rej(new Error('bad response')); } };
+        x.onerror = () => rej(new Error('network error'));
+        x.send(f);
+      });
+      if (r.ok && r.added) { line.className = 'ok'; line.textContent = `✓ ${f.name}`; added++; }
+      else if (r.ok && r.skipped) { line.className = 'cmt'; line.textContent = `= ${f.name} (already in library)`; }
+      else { line.className = 'bad'; line.textContent = `✗ ${f.name} — ${r.error || 'failed'}`; }
+    } catch (err) { line.className = 'bad'; line.textContent = `✗ ${f.name} — ${err.message}`; }
+  }
+  toast(`${added} song${added === 1 ? '' : 's'} added`);
+};
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => {
+  b.closest('.sheet').classList.add('hide'); $('#upLog').classList.add('hide'); $('#upLog').replaceChildren(); loadLibrary();
+});
+
+// ── menu ──
+$('#menuBtn').onclick = async () => {
+  $('#mName').textContent = CFG.name || '—'; $('#mSrv').textContent = CFG.server || '—';
+  const total = [...DL.values()].reduce((a, m) => a + (m.size || 0), 0);
+  $('#mDl').textContent = `${DL.size} songs · ${mb(total)}`;
+  try { const e = await navigator.storage.estimate(); $('#mSt').textContent = `${mb(e.usage || 0)} used of ${mb(e.quota || 0)}`; } catch (e) { $('#mSt').textContent = '—'; }
+  $('#menuSheet').classList.remove('hide');
+};
+$('#refresh').onclick = async () => { $('#menuSheet').classList.add('hide'); await checkOnline(); await loadLibrary(); toast(ONLINE ? 'library refreshed' : 'offline'); };
+$('#signout').onclick = () => { if (!confirm('Disconnect from your PC? Downloads stay on this phone.')) return; delete CFG.token; saveCfg(); location.reload(); };
+
+// ── boot ──
+async function start() {
+  $('#setup').classList.add('hide'); $('#app').classList.remove('hide');
+  await checkOnline();
+  MODE = ONLINE ? 'library' : 'offline';
+  await loadLibrary();
+}
+(async () => {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+  await openDB();
+  if (!CFG.token) {
+    // offline with downloads but disconnected: still allow playing downloads
+    const d = await listDownloadedMeta();
+    if (d.length && CFG.server) { await start(); return; }
+    showSetup(); return;
+  }
+  await start();
+  setInterval(async () => { const was = ONLINE; await checkOnline(); if (was !== ONLINE) { await loadLibrary(); toast(ONLINE ? 'back online' : 'offline — playing downloads'); } }, 30000);
+})();
+</script>
+</body>
+</html>

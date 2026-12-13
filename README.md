@@ -30,6 +30,16 @@ Codec is a native Rust + WebKitGTK 6 app (about 1.4 MB). Its UI is laid out like
 - **Media keys:** play/pause/next/previous work through MPRIS (`playerctl`) with track metadata.
 - **Queue, shuffle, repeat, search across every source, featured artists.**
 
+## iPhone app (offline)
+
+Open **https://preston123451.github.io/Codec/** in Safari, then tap **Share → Add to Home Screen**.
+
+1. On your PC, install [Tailscale](https://tailscale.com) and run `sudo tailscale serve --bg 7790`. Turn on **homeSharing** in Codec.
+2. In the app, enter your PC's `https://…ts.net` address, your name and the household PIN.
+3. Tap ↓ on songs (or **download all**). Downloads stay on the phone and play with no signal, with lock-screen controls. Adding music needs a connection to your PC.
+
+Only the app is hosted on GitHub. Your music never leaves your devices.
+
 ## Install (Arch / CachyOS)
 
 ```sh

@@ -743,7 +743,7 @@ fn build_ui(app: &gtk4::Application) {
                 if let Some(nav) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>() {
                     let uri = nav.navigation_action().and_then(|a| a.request()).and_then(|r| r.uri());
                     if let Some(u) = uri {
-                        if !u.starts_with("codec://") {
+                        if !u.starts_with("codec://") && std::env::var_os("CODEC_TEST_JS").is_none() {
                             gtk4::UriLauncher::new(&u).launch(Some(&win), gio::Cancellable::NONE, |_| {});
                             decision.ignore();
                             return true;
