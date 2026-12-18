@@ -15,6 +15,7 @@ use std::{
 };
 use webkit6::{prelude::*, NetworkSession, URISchemeRequest, WebContext, WebView};
 
+mod mpris;
 mod share;
 
 const APP_ID: &str = "dev.codec.Player";
@@ -663,6 +664,7 @@ fn handle_message(view: &WebView, window: &gtk4::ApplicationWindow, msg: &str) {
             }
         }
         "nowPlaying" => notify_now_playing(&v),
+        "mpris" => mpris::update(&v),
         "log" => eprintln!("[codec js] {}", v["msg"].as_str().unwrap_or("")),
         "restart" => {
             if let Ok(exe) = std::env::current_exe() {
@@ -832,6 +834,15 @@ fn build_ui(app: &gtk4::Application) {
         s.set_allow_universal_access_from_file_urls(true);
         s.set_enable_developer_extras(std::env::var_os("CODEC_DEVTOOLS").is_some());
         s.set_user_agent_with_application_details(Some("Codec"), Some("1.0"));
+        // Codec serves MPRIS itself (src/mpris.rs). WebKit's Media Session
+        // bridge would add a second, unmatched "Codec" player.
+        if let Some(list) = webkit6::Settings::all_features() {
+            for i in 0..list.length() {
+                if let Some(f) = list.get(i).filter(|f| f.identifier().as_deref() == Some("MediaSession")) {
+                    s.set_feature_enabled(&f, false);
+                }
+            }
+        }
     }
 
     let (w, h, maxed) = load_geometry();
@@ -846,6 +857,7 @@ fn build_ui(app: &gtk4::Application) {
     if maxed {
         window.maximize();
     }
+    mpris::start(&view, &window);
 
     {
         let view = view.clone();

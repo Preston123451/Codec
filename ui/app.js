@@ -412,7 +412,41 @@ function syncPositionState(force = true) {
 audio.addEventListener('timeupdate', () => syncPositionState(false));
 for (const ev of ['durationchange', 'seeked', 'ratechange', 'play', 'pause']) audio.addEventListener(ev, () => syncPositionState());
 
+// MPRIS lives in the Rust process (src/mpris.rs) so the taskbar can tie it to
+// Codec's window. Report the player state; commands come back via codecMpris.
+let mprisTimer = 0;
+function mprisSync(seeked = false) {
+  clearTimeout(mprisTimer);
+  mprisTimer = setTimeout(() => {
+    const t = P.cur, d = audio.duration;
+    post('mpris', {
+      status: !t ? 'Stopped' : audio.paused ? 'Paused' : 'Playing',
+      id: t?.id || '', title: t?.title || '', artist: t?.artist || '', album: t?.album || '', art: t?.art || '',
+      length: isFinite(d) ? d : 0, position: audio.currentTime || 0,
+      seekable: !!t && t.kind !== 'radio' && isFinite(d) && d > 0,
+      volume: audio.volume, seeked,
+    });
+  }, seeked ? 0 : 60);
+}
+for (const ev of ['play', 'pause', 'playing', 'durationchange', 'loadedmetadata', 'ratechange', 'volumechange', 'emptied']) audio.addEventListener(ev, () => mprisSync());
+audio.addEventListener('seeked', () => mprisSync(true));
+window.codecMpris = ({ action, value }) => {
+  const seekable = P.cur && P.cur.kind !== 'radio' && isFinite(audio.duration);
+  switch (action) {
+    case 'play': if (P.cur) audio.play(); else toggle(); break;
+    case 'pause': audio.pause(); break;
+    case 'playpause': toggle(); break;
+    case 'stop': audio.pause(); if (seekable) audio.currentTime = 0; break;
+    case 'next': next(); break;
+    case 'previous': prev(); break;
+    case 'seek': if (seekable) audio.currentTime = Math.max(0, Math.min(audio.currentTime + value, audio.duration)); break;
+    case 'setpos': if (seekable && value <= audio.duration) audio.currentTime = value; break;
+    case 'volume': audio.volume = value; break;
+  }
+};
+
 function onTrackChange() {
+  mprisSync();
   const t = P.cur;
   if ('mediaSession' in navigator && t) {
     const art = /^https?:/.test(t.art) ? [{ src: t.art, sizes: '600x600' }] : [];
