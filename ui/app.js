@@ -1902,6 +1902,30 @@ setInterval(async () => {
     if (libVersion !== null && v !== libVersion) { libVersion = v; await loadLibrary(true); }
   } catch (_) { }
 }, 8000);
+// playlist edits made on the phone app (home sharing) for this account.
+// Same rules as apply_ops() in src/share.rs; every op is safe to apply twice.
+function applyPhoneOps(ops) {
+  const touched = new Set();
+  for (const o of ops) {
+    const p = getPlaylist(o.id);
+    if (o.op === 'create') { if (!p) S.playlists.push({ id: o.id, name: o.name, tracks: [], created: o.created || Date.now() }); }
+    else if (!p) continue;
+    else if (o.op === 'rename') { p.name = o.name; const t = TABS.find(x => x.key === 'pl:' + o.id); if (t) t.label = slug(p.name); }
+    else if (o.op === 'delete') { S.playlists = S.playlists.filter(x => x !== p); closeTab('pl:' + o.id); }
+    else if (o.op === 'add') { const have = new Set(p.tracks.map(t => t.id)); p.tracks.push(...(o.tracks || []).filter(t => !have.has(t.id))); }
+    else if (o.op === 'remove') { const i = p.tracks.findIndex(t => t.id === o.track); if (i >= 0) p.tracks.splice(i, 1); }
+    touched.add(o.id);
+  }
+  clearTimeout(saveTimer); post('save', { data: JSON.stringify(S, null, 1) });
+  renderSidebar(); renderStatus(); renderTabs();
+  for (const id of touched) rerenderIf('pl:' + id);
+  if (active === 'home') renderView();
+  toast('Playlists updated from your phone');
+}
+setInterval(async () => {
+  if (!USER) return;
+  try { const ops = await (await fetch('codec://app/phoneops')).json(); if (ops.length) applyPhoneOps(ops); } catch (_) { }
+}, 2500);
 window.codecFoldersChanged = () => { foldersDirty = true; loadLibrary(true); if (active === 'settings') renderView(); toast('Folders updated — restart to play files from new folders'); };
 
 async function loadLibrary(refresh = false) {

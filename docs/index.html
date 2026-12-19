@@ -294,7 +294,7 @@ body.full-open .toast { bottom: auto; top: calc(var(--st) + 64px); }
       <button class="btn" id="refresh">↻ refresh library</button>
       <button class="btn" id="clearHist">clear listening history</button>
       <button class="btn" id="signout">disconnect (keeps downloads)</button>
-      <div class="cmt" style="font-size:12px;line-height:1.6">// install: Safari → Share → Add to Home Screen.<br>// downloads stay on this phone and play with no signal. Removing a download only frees space on the phone — the song stays in the library.<br>// playlists, likes and history are saved on this phone.<br>// tips: long-press any song for more · swipe the mini player left/right to skip · swipe the big player down to close · swipe from the left edge to go back.</div>
+      <div class="cmt" style="font-size:12px;line-height:1.6">// install: Safari → Share → Add to Home Screen.<br>// downloads stay on this phone and play with no signal. Removing a download only frees space on the phone — the song stays in the library.<br>// playlists sync with your Codec account on the PC (same name you signed in with here). Likes and history stay on this phone.<br>// tips: long-press any song for more · swipe the mini player left/right to skip · swipe the big player down to close · swipe from the left edge to go back.</div>
       <button class="btn" data-close>close</button>
     </div>
   </div>
@@ -318,7 +318,7 @@ const LS = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); retu
 const LSset = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } };
 const audio = $('#audio');
 const CFG = LS('codec.cfg', {});   // { server, token, name, shuffle, repeat, autoDl }
-const APP_VERSION = '2026-12-18.1';   // bump on every change: shown in settings so you can tell the phone updated
+const APP_VERSION = '2026-12-19.1';   // bump on every change: shown in settings so you can tell the phone updated
 const saveCfg = () => LSset('codec.cfg', CFG);
 
 // ── icons ──
@@ -387,7 +387,7 @@ let TAB = 'home', SUB = 'songs', STACK = [];                  // STACK: detail p
 // shuffle + loop, like the PC: REPEAT is 'off' | 'all' (loop the list in CTX) | 'one' (loop this song)
 let SHUF = !!CFG.shuffle, REPEAT = CFG.repeat === 'one' ? 'one' : 'off', BASE = [], CTX = null;
 let ALL = [], BYP = new Map(), ALBUMS = new Map(), ARTISTS = new Map();
-let PLS = LS('codec.playlists', []), LIKES = LS('codec.likes', []), HIST = LS('codec.hist', []), PLAYS = LS('codec.plays', {});
+let PLS = [], LIKES = LS('codec.likes', []), HIST = LS('codec.hist', []), PLAYS = LS('codec.plays', {});
 let likeSet = new Set(LIKES);
 const coverUrls = new Map();
 const api = (path, opts = {}) => fetch(CFG.server + path, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + CFG.token } });
@@ -401,6 +401,7 @@ function buildIndex() {
   const seen = new Set(LIB.map(t => t.p));
   ALL = LIB.concat([...DL.values()].filter(m => !seen.has(m.p)));
   BYP = new Map(ALL.map(t => [t.p, t]));
+  LOCAL_INDEX = new Map(); for (const t of ALL) { const k = songKey(t.artist, t.title); if (!LOCAL_INDEX.has(k)) LOCAL_INDEX.set(k, t); }
   ALBUMS = new Map(); ARTISTS = new Map();
   for (const t of ALL) {
     const ar = t.artist || 'Unknown';
@@ -631,30 +632,101 @@ function listMenu(name, tracks) {
   ]);
 }
 
-// ── playlists + likes (saved on this phone) ──
-const savePls = () => LSset('codec.playlists', PLS);
-const getPl = id => id === 'liked' ? { id: 'liked', name: 'liked songs', paths: LIKES } : PLS.find(p => p.id === id);
-const plTracks = pl => pl.paths.map(p => BYP.get(p)).filter(Boolean);
+// ── playlists: shared with the PC account of the same name ──
+// SRV = the PC's playlists as last fetched; OPS = edits made here and not sent yet
+// (kept while offline). What's shown = SRV with OPS applied on top.
+// Same op rules as apply_ops() in src/share.rs.
+let SRV = LS('codec.srvpls', []), OPS = LS('codec.plops', []), PL_ACCOUNT = LS('codec.placct', null);
+let LOCAL_INDEX = new Map();
+// same matching as the PC: playlist songs from the catalog play your own copy
+const norm = s => (s || '').toLowerCase()
+  .replace(/\s*[\(\[][^\)\]]*(feat|ft\.|with|remaster|live|version|edit|mix)[^\)\]]*[\)\]]/g, '')
+  .replace(/\s+-\s+.*(remaster|version|live|edit|mix).*$/g, '')
+  .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const songKey = (artist, title) => norm((artist || '').split(/,|&| feat\.? | x /i)[0]) + '|' + norm(title);
+(() => {   // playlists from before syncing existed: send them to the PC once
+  const old = LS('codec.playlists', null);
+  if (!Array.isArray(old)) return;
+  for (const pl of old) {
+    OPS.push({ op: 'create', id: pl.id, name: pl.name, created: pl.created || Date.now() });
+    if (pl.paths?.length) OPS.push({ op: 'add', id: pl.id, paths: pl.paths });
+  }
+  LSset('codec.plops', OPS); localStorage.removeItem('codec.playlists');
+})();
+function applyOps(pls, ops) {
+  for (const o of ops) {
+    const p = pls.find(x => x.id === o.id);
+    if (o.op === 'create') { if (!p) pls.push({ id: o.id, name: o.name, created: o.created, tracks: [] }); }
+    else if (!p) continue;
+    else if (o.op === 'rename') p.name = o.name;
+    else if (o.op === 'delete') pls.splice(pls.indexOf(p), 1);
+    else if (o.op === 'add') { for (const path of o.paths || []) { const id = 'local:' + path; const t = BYP.get(path); if (!p.tracks.some(x => x.id === id)) p.tracks.push({ id, kind: 'local', path, title: t?.title, artist: t?.artist }); } }
+    else if (o.op === 'remove') { const i = p.tracks.findIndex(x => x.id === o.track); if (i >= 0) p.tracks.splice(i, 1); }
+  }
+  return pls;
+}
+function recomputePls() { PLS = applyOps((SRV || []).map(p => ({ ...p, tracks: (p.tracks || []).slice() })), OPS); }
+const plItemTrack = it => (it.path && BYP.get(it.path)) || LOCAL_INDEX.get(songKey(it.artist, it.title)) || null;
+const getPl = id => id === 'liked' ? { id: 'liked', name: 'liked songs', tracks: LIKES.map(p => ({ id: 'local:' + p, kind: 'local', path: p })) } : PLS.find(p => p.id === id);
+function plTracks(pl) {
+  const seen = new Set(), out = [];
+  for (const it of pl.tracks) { const t = plItemTrack(it); if (t && !seen.has(t.p)) { seen.add(t.p); out.push(t); } }
+  return out;
+}
+function queueOp(...ops) { OPS.push(...ops); LSset('codec.plops', OPS); recomputePls(); render(); scheduleSync(); }
 function newPlaylist(tracks = []) {
   const name = prompt('name your playlist');
   if (!name || !name.trim()) return null;
-  const pl = { id: Date.now().toString(36), name: name.trim().slice(0, 60), paths: [...new Set(tracks.map(t => t.p))], created: Date.now() };
-  PLS.unshift(pl); savePls(); toast(`created ${pl.name}`); render();
-  return pl;
+  const id = 'ph' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const ops = [{ op: 'create', id, name: name.trim().slice(0, 60), created: Date.now() }];
+  if (tracks.length) ops.push({ op: 'add', id, paths: [...new Set(tracks.map(t => t.p))] });
+  queueOp(...ops); toast(`created ${name.trim()}`);
+  return getPl(id);
 }
 function pickPlaylist(tracks) {
   actionSheet(tracks.length === 1 ? 'add to playlist' : `add ${tracks.length} songs to…`, [
     ['new playlist…', 'plus', () => newPlaylist(tracks)],
     ['liked songs', 'heart', () => { tracks.forEach(t => { if (!likeSet.has(t.p)) toggleLike(t, true); }); toast('added to liked songs'); }],
-    ...PLS.map(pl => [pl.name, 'pl', () => addToPl(pl, tracks), null, String(pl.paths.length)]),
+    ...PLS.map(pl => [pl.name, 'pl', () => addToPl(pl, tracks), null, String(plTracks(pl).length)]),
   ]);
 }
 function addToPl(pl, tracks) {
-  const have = new Set(pl.paths); const add = tracks.filter(t => !have.has(t.p));
-  pl.paths.push(...add.map(t => t.p)); savePls();
-  toast(add.length ? `added to ${pl.name}` : `already in ${pl.name}`); render();
+  const have = new Set(plTracks(pl).map(t => t.p)); const add = [...new Set(tracks.filter(t => !have.has(t.p)).map(t => t.p))];
+  if (add.length) queueOp({ op: 'add', id: pl.id, paths: add });
+  toast(add.length ? `added to ${pl.name}` : `already in ${pl.name}`);
 }
-function removeFromPl(id, t) { const pl = getPl(id); if (!pl) return; pl.paths = pl.paths.filter(p => p !== t.p); savePls(); render(); }
+function removeFromPl(id, t) {
+  const pl = getPl(id); if (!pl) return;
+  const ops = pl.tracks.filter(it => plItemTrack(it)?.p === t.p).map(it => ({ op: 'remove', id, track: it.id }));
+  if (ops.length) queueOp(...ops);
+}
+const renamePl = (pl, name) => queueOp({ op: 'rename', id: pl.id, name: name.trim().slice(0, 60) });
+const deletePl = pl => queueOp({ op: 'delete', id: pl.id });
+// send edits, then fetch the PC's playlists (on start, every 30 s, after each edit)
+let syncing = false, syncAgain = false, syncT = 0, lastPlSync = 0;
+const scheduleSync = () => { clearTimeout(syncT); syncT = setTimeout(syncPlaylists, 400); };
+async function syncPlaylists() {
+  if (!ONLINE || !CFG.token) return;
+  if (syncing) { syncAgain = true; return; }
+  syncing = true;
+  try {
+    if (OPS.length) {
+      const sent = OPS.slice();
+      const r = await api('/api/playlists/ops', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ops: sent }) });
+      if (r.status === 404) return;   // PC app older than playlist sync: keep the edits until it's updated
+      if (!(await r.json()).ok) return;
+      OPS = OPS.slice(sent.length); LSset('codec.plops', OPS);
+    }
+    const r = await api('/api/playlists'); if (!r.ok) return;
+    const j = await r.json(); if (!j.ok) return;
+    lastPlSync = Date.now();
+    PL_ACCOUNT = j.account; LSset('codec.placct', PL_ACCOUNT);
+    if (JSON.stringify(j.playlists) !== JSON.stringify(SRV)) { SRV = j.playlists; LSset('codec.srvpls', SRV); recomputePls(); render(); }
+  } catch (e) { } finally {
+    syncing = false;
+    if (syncAgain) { syncAgain = false; scheduleSync(); }
+  }
+}
 function toggleLike(t, quiet) {
   if (likeSet.has(t.p)) { likeSet.delete(t.p); LIKES = LIKES.filter(p => p !== t.p); if (!quiet) toast('removed from liked songs'); }
   else { likeSet.add(t.p); LIKES.unshift(t.p); if (!quiet) toast('added to liked songs'); }
@@ -693,7 +765,7 @@ const filtered = list => { const q = query(); return q ? list.filter(t => (t.tit
 })();
 
 function render(scroll) {
-  buildIndex();
+  buildIndex(); recomputePls();
   const L = $('#list');
   const keep = scroll == null ? L.scrollTop : scroll;
   const p = page();
@@ -816,6 +888,11 @@ function renderPlaylists(L) {
   const lr = navRow(coverOf(liked), 'liked songs', plural(liked.length, 'song'), () => go({ kind: 'playlist', key: 'liked' }));
   lr.querySelector('.art').innerHTML = '<span style="color:#ff7a93">♥</span>'; lr.querySelector('.art')._t = null;
   L.append(lr);
+  const st = el('div', 'total');
+  st.textContent = OPS.length ? `// ${plural(OPS.length, 'change')} waiting to sync — ${ONLINE ? 'sending…' : 'sends when you\'re connected'}`
+    : PL_ACCOUNT === false ? `// no PC account named “${CFG.name}” — playlists are kept on the PC for this phone only`
+    : lastPlSync ? '// synced with your PC account' : ONLINE ? '// syncing…' : '// offline — showing playlists from the last sync';
+  L.append(st);
   for (const pl of PLS) { const ts = plTracks(pl); L.append(navRow(coverOf(ts), pl.name, `${plural(ts.length, 'song')} · ${hm(durOf(ts))}`, () => go({ kind: 'playlist', key: pl.id }))); }
   if (!PLS.length) L.append(el('div', 'empty', 'No playlists yet.\nTap “new playlist”, or long-press any song → add to playlist.'));
 }
@@ -841,15 +918,16 @@ function renderPage(p, L) {
     const pl = getPl(p.key);
     if (!pl) return L.append(el('div', 'empty', 'This playlist was deleted.'));
     const ts = plTracks(pl);
-    const h = hero(coverOf(ts), pl.name, `playlist · ${plural(ts.length, 'song')} · ${hm(durOf(ts))}`, { glyph: pl.id === 'liked' ? '♥' : '≡' });
+    const missing = pl.id === 'liked' ? 0 : pl.tracks.length - ts.length;
+    const h = hero(coverOf(ts), pl.name, `playlist · ${plural(ts.length, 'song')} · ${hm(durOf(ts))}` + (missing > 0 ? ` · ${missing} not in library` : ''), { glyph: pl.id === 'liked' ? '♥' : '≡' });
     L.append(h);
     const extra = [];
     if (pl.id !== 'liked') {
       const more = el('button', 'btn sm'); more.innerHTML = ic('more');
       more.onclick = () => actionSheet(pl.name, [
         ['add to queue', 'addq', () => addToQueue(ts)],
-        ['rename', 'edit', () => { const n = prompt('rename playlist', pl.name); if (n && n.trim()) { pl.name = n.trim().slice(0, 60); savePls(); render(); } }],
-        ['delete playlist', 'trash', () => { if (confirm(`Delete "${pl.name}"? (The songs stay in the library.)`)) { PLS = PLS.filter(x => x !== pl); savePls(); back(); } }, 'bad'],
+        ['rename', 'edit', () => { const n = prompt('rename playlist', pl.name); if (n && n.trim()) renamePl(pl, n); }],
+        ['delete playlist', 'trash', () => { if (confirm(`Delete "${pl.name}" here and on the PC? (The songs stay in the library.)`)) { back(); deletePl(pl); } }, 'bad'],
       ]);
       extra.push(more);
     }
@@ -1280,6 +1358,7 @@ async function tick() {
   const was = ONLINE; await checkOnline();
   if (was !== ONLINE) { await loadLibrary(); toast(ONLINE ? 'back online' : 'offline — playing downloads'); }
   else await checkForUpdates();
+  syncPlaylists();
 }
 async function start() {
   $('#setup').classList.add('hide'); $('#app').classList.remove('hide');
@@ -1288,6 +1367,7 @@ async function start() {
   TAB = ONLINE || !CFG.token ? 'home' : 'offline';
   await loadLibrary();
   restoreSession();
+  syncPlaylists();
   if (!polling) {
     polling = true;
     setInterval(tick, 30000);

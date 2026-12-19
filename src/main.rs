@@ -520,6 +520,22 @@ fn handle_scheme(req: &URISchemeRequest) {
                 respond(&req, v.into_bytes(), "text/plain");
             });
         }
+        // playlist edits made on a phone for the signed-in account (see share.rs)
+        "/phoneops" => {
+            let _g = share::PL_LOCK.lock().unwrap();
+            let cur = CURRENT_USER.lock().unwrap().clone();
+            let all = std::mem::take(&mut *share::PHONE_OPS.lock().unwrap());
+            let mut mine = Vec::new();
+            for (k, o) in all {
+                if Some(&k) == cur.as_ref() {
+                    mine.push(o);
+                } else {
+                    // signed out / switched account before the UI picked them up
+                    let _ = share::write_ops(&share::playlists_target(&k).1, &[o]);
+                }
+            }
+            respond(req, Value::Array(mine).to_string().into_bytes(), "application/json")
+        }
         "/auth" => {
             let j = json!({ "user": current_display_name(), "accounts": list_accounts() });
             respond(req, j.to_string().into_bytes(), "application/json")

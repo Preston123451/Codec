@@ -47,6 +47,12 @@ pub static LIB_VERSION: AtomicU64 = AtomicU64::new(0);
 static SERVER: Mutex<Option<Arc<Server>>> = Mutex::new(None);
 static TOKENS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(load_tokens()));
 static FAILS: LazyLock<Mutex<HashMap<IpAddr, (u32, Instant)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Playlist edits from phones for the account signed in on this PC: the desktop UI
+/// owns that account's playlists.json, so it drains these (codec://app/phoneops) and
+/// applies them itself. (account key, op)
+pub static PHONE_OPS: LazyLock<Mutex<Vec<(String, Value)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+/// Serializes reads/writes of playlist files done by the server.
+pub static PL_LOCK: Mutex<()> = Mutex::new(());
 
 // ───────────────────────── config ─────────────────────────
 
@@ -465,8 +471,172 @@ fn api(mut req: Request, method: &Method, path: &str, url: &str, user: &str) {
             let _ = fs::remove_dir_all(&dir);
             send_json(req, if out["ok"].as_bool() == Some(true) { 200 } else { 400 }, &out)
         }
+        // phone playlists = the PC account with the same name (or a phone-only file)
+        (Method::Get, "/api/playlists") => {
+            let (acct, file) = playlists_target(user);
+            let _g = PL_LOCK.lock().unwrap();
+            let mut st = read_state(&file);
+            if let Some(a) = &acct {
+                let pending: Vec<Value> = PHONE_OPS.lock().unwrap().iter().filter(|(k, _)| k == a).map(|(_, o)| o.clone()).collect();
+                apply_ops(&mut st, &pending);
+            }
+            let pls: Vec<Value> = st["playlists"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|p| {
+                    let tracks: Vec<Value> = p["tracks"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|t| json!({ "id": t["id"], "kind": t["kind"], "title": t["title"], "artist": t["artist"], "album": t["album"], "path": t["path"], "duration": t["duration"] }))
+                        .collect();
+                    json!({ "id": p["id"], "name": p["name"], "created": p["created"], "tracks": tracks })
+                })
+                .collect();
+            send_json(req, 200, &json!({ "ok": true, "account": acct.is_some(), "playlists": pls }))
+        }
+        (Method::Post, "/api/playlists/ops") => {
+            let mut body = String::new();
+            let _ = req.as_reader().take(1 << 20).read_to_string(&mut body);
+            let v: Value = serde_json::from_str(&body).unwrap_or_default();
+            let raw = v["ops"].as_array().cloned().unwrap_or_default();
+            let lib: Value = serde_json::from_str(&cached_library()).unwrap_or_default();
+            let ops = clean_ops(&raw, &lib);
+            let (acct, file) = playlists_target(user);
+            let _g = PL_LOCK.lock().unwrap();
+            let current = crate::CURRENT_USER.lock().unwrap().clone();
+            let res = match acct {
+                Some(a) if Some(&a) == current.as_ref() => {
+                    PHONE_OPS.lock().unwrap().extend(ops.into_iter().map(|o| (a.clone(), o)));
+                    Ok(())
+                }
+                _ => write_ops(&file, &ops),
+            };
+            match res {
+                Ok(()) => send_json(req, 200, &json!({ "ok": true })),
+                Err(e) => send_json(req, 500, &json!({ "ok": false, "error": e.to_string() })),
+            }
+        }
         _ => send_json(req, 404, &json!({ "ok": false })),
     }
+}
+
+// ───────────────────────── playlists ─────────────────────────
+
+/// Where a phone user's playlists live: the PC account with the same name if there
+/// is one (so phone and PC share them), otherwise a phone-only file.
+pub fn playlists_target(user: &str) -> (Option<String>, PathBuf) {
+    let key = user.trim().to_lowercase();
+    if crate::valid_username(&key) && crate::accounts_dir().join(&key).join("account.json").exists() {
+        let f = crate::accounts_dir().join(&key).join("playlists.json");
+        return (Some(key), f);
+    }
+    (None, data_dir().join("phone-playlists").join(format!("{}.json", safe_name(&key))))
+}
+
+fn read_state(file: &Path) -> Value {
+    let mut st: Value = fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| json!({}));
+    if !st.is_object() {
+        st = json!({});
+    }
+    if !st["playlists"].is_array() {
+        st["playlists"] = json!([]);
+    }
+    st
+}
+
+/// Apply ops to a playlists file the desktop UI isn't using right now.
+pub fn write_ops(file: &Path, ops: &[Value]) -> std::io::Result<()> {
+    if ops.is_empty() {
+        return Ok(());
+    }
+    let mut st = read_state(file);
+    apply_ops(&mut st, ops);
+    if let Some(d) = file.parent() {
+        fs::create_dir_all(d)?;
+    }
+    crate::write_private(file, &serde_json::to_string_pretty(&st).unwrap_or_default())
+}
+
+/// Same rules as applyPhoneOps() in ui/app.js; every op is safe to apply twice.
+pub fn apply_ops(st: &mut Value, ops: &[Value]) {
+    let Some(pls) = st["playlists"].as_array_mut() else { return };
+    for o in ops {
+        let Some(id) = o["id"].as_str() else { continue };
+        let idx = pls.iter().position(|p| p["id"].as_str() == Some(id));
+        match (o["op"].as_str().unwrap_or(""), idx) {
+            ("create", None) => pls.push(json!({ "id": id, "name": o["name"], "tracks": [], "created": o["created"] })),
+            ("rename", Some(i)) => pls[i]["name"] = o["name"].clone(),
+            ("delete", Some(i)) => {
+                pls.remove(i);
+            }
+            ("add", Some(i)) => {
+                if !pls[i]["tracks"].is_array() {
+                    pls[i]["tracks"] = json!([]);
+                }
+                let tr = pls[i]["tracks"].as_array_mut().unwrap();
+                for t in o["tracks"].as_array().into_iter().flatten() {
+                    if !tr.iter().any(|x| x["id"] == t["id"]) {
+                        tr.push(t.clone());
+                    }
+                }
+            }
+            ("remove", Some(i)) => {
+                if let Some(tr) = pls[i]["tracks"].as_array_mut() {
+                    if let Some(j) = tr.iter().position(|x| x["id"] == o["track"]) {
+                        tr.remove(j);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Check phone ops and turn added file paths into full library tracks (the same
+/// objects the desktop puts in playlists). Paths not in the library are dropped.
+fn clean_ops(raw: &[Value], lib: &Value) -> Vec<Value> {
+    let by_path: HashMap<&str, &Value> = lib["tracks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["path"].as_str().map(|p| (p, t)))
+        .collect();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let mut out = Vec::new();
+    for o in raw.iter().take(1000) {
+        let id: String = o["id"].as_str().unwrap_or("").chars().take(64).collect();
+        if id.is_empty() {
+            continue;
+        }
+        let name: String = o["name"].as_str().unwrap_or("").trim().chars().take(80).collect();
+        match o["op"].as_str().unwrap_or("") {
+            "create" if !name.is_empty() => out.push(json!({ "op": "create", "id": id, "name": name, "created": o["created"].as_u64().unwrap_or(now) })),
+            "rename" if !name.is_empty() => out.push(json!({ "op": "rename", "id": id, "name": name })),
+            "delete" => out.push(json!({ "op": "delete", "id": id })),
+            "add" => {
+                let tracks: Vec<Value> = o["paths"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p.as_str().and_then(|p| by_path.get(p)).map(|t| (*t).clone()))
+                    .collect();
+                if !tracks.is_empty() {
+                    out.push(json!({ "op": "add", "id": id, "tracks": tracks }));
+                }
+            }
+            "remove" => {
+                if let Some(t) = o["track"].as_str() {
+                    out.push(json!({ "op": "remove", "id": id, "track": t.chars().take(4096).collect::<String>() }));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn cached_library() -> String {
