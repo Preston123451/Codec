@@ -284,6 +284,8 @@ body.full-open .toast { bottom: auto; top: calc(var(--st) + 64px); }
     <div class="bd">
       <div class="kv"><span>signed in as</span><span id="mName"></span></div>
       <div class="kv"><span>PC</span><span id="mSrv"></span></div>
+      <div class="kv" style="align-items:center"><span>household PIN</span><span><span id="mPin"></span> <button class="btn hide" id="pinShow" style="height:34px;padding:0 12px;margin-left:8px">show</button></span></div>
+      <div class="kv" style="align-items:center"><span>account password</span><span><span id="mPw"></span> <button class="btn hide" id="pwShow" style="height:34px;padding:0 12px;margin-left:8px">show</button> <button class="btn" id="pwEdit" style="height:34px;padding:0 12px;margin-left:4px">save</button></span></div>
       <div class="kv"><span>downloaded</span><span id="mDl"></span></div>
       <div class="kv"><span>phone storage</span><span id="mSt"></span></div>
       <div class="kv"><span>songs played</span><span id="mPlays"></span></div>
@@ -291,6 +293,7 @@ body.full-open .toast { bottom: auto; top: calc(var(--st) + 64px); }
       <div class="kv"><span>app version</span><span id="mVer"></span></div>
       <div class="kv"><span>last update check</span><span id="mChk">—</span></div>
       <button class="btn" id="mAdd">+ add music to the library</button>
+      <button class="btn" id="pwReset">reset account password</button>
       <button class="btn" id="refresh">↻ refresh library</button>
       <button class="btn" id="clearHist">clear listening history</button>
       <button class="btn" id="signout">disconnect (keeps downloads)</button>
@@ -317,8 +320,8 @@ function toast(msg) { lastToast?.remove(); const t = el('div', 'toast', msg); do
 const LS = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch (e) { return d; } };
 const LSset = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } };
 const audio = $('#audio');
-const CFG = LS('codec.cfg', {});   // { server, token, name, shuffle, repeat, autoDl }
-const APP_VERSION = '2026-12-19.1';   // bump on every change: shown in settings so you can tell the phone updated
+const CFG = LS('codec.cfg', {});   // { server, token, name, pin, accPw, shuffle, repeat, autoDl }
+const APP_VERSION = '2026-12-24.3';   // bump on every change: shown in settings so you can tell the phone updated
 const saveCfg = () => LSset('codec.cfg', CFG);
 
 // ── icons ──
@@ -421,7 +424,7 @@ async function checkOnline() {
   const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 4000);
   try {
     const r = await api('/api/whoami', { signal: ctl.signal });
-    if (r.status === 401) { toast('PIN changed — connect again'); showSetup(); return false; }
+    if (r.status === 401) { delete CFG.pin; saveCfg(); toast('PIN changed — connect again'); showSetup(); return false; }
     ONLINE = r.ok;
   } catch (e) { ONLINE = false; } finally { clearTimeout(tm); }
   const n = $('#net'); n.textContent = ONLINE ? '● online' : '○ offline'; n.className = 'net ' + (ONLINE ? 'on' : 'off');
@@ -479,7 +482,8 @@ $('#go').onclick = async () => {
     const r = await fetch(srv + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, pin }) });
     const j = await r.json();
     if (!j.ok || !j.token) throw new Error(j.error || 'failed');
-    Object.assign(CFG, { server: srv, token: j.token, name: j.name }); saveCfg();
+    if (CFG.name && CFG.name !== j.name) delete CFG.accPw;   // someone else's account
+    Object.assign(CFG, { server: srv, token: j.token, name: j.name, pin }); saveCfg();
     $('#pin').value = '';
     start();
   } catch (e) {
@@ -1337,6 +1341,7 @@ $$('#addSheet, #menuSheet').forEach(s => s.addEventListener('click', e => { if (
 
 // ── settings ──
 $('#menuBtn').onclick = async () => {
+  showPin(false); showPw(false);
   $('#mName').textContent = CFG.name || '—'; $('#mSrv').textContent = CFG.server || '—';
   const total = [...DL.values()].reduce((a, m) => a + (m.size || 0), 0);
   $('#mDl').textContent = `${plural(DL.size, 'song')} · ${mb(total)}`;
@@ -1347,10 +1352,57 @@ $('#menuBtn').onclick = async () => {
   $('#menuSheet').classList.remove('hide');
   try { const e = await navigator.storage.estimate(); $('#mSt').textContent = `${mb(e.usage || 0)} used of ${mb(e.quota || 0)}`; } catch (e) { $('#mSt').textContent = '—'; }
 };
+// The PIN typed when connecting, kept on this phone only. Hidden until "show" is tapped.
+function showPin(on) {
+  $('#mPin').textContent = !CFG.pin ? 'disconnect + connect again to save it' : on ? CFG.pin : '••••••';
+  $('#pinShow').textContent = on ? 'hide' : 'show';
+  $('#pinShow').classList.toggle('hide', !CFG.pin);
+}
+$('#pinShow').onclick = () => showPin($('#pinShow').textContent === 'show');
+// A reminder of the Codec account password from the PC. The PC only has a hash of it,
+// so it's typed in here once (or set with "reset account password") and kept on this phone.
+function showPw(on) {
+  $('#mPw').textContent = !CFG.accPw ? 'not saved' : on ? CFG.accPw : '••••••';
+  $('#pwShow').textContent = on ? 'hide' : 'show';
+  $('#pwShow').classList.toggle('hide', !CFG.accPw);
+  $('#pwEdit').textContent = CFG.accPw ? 'change' : 'save';
+}
+$('#pwShow').onclick = () => showPw($('#pwShow').textContent === 'show');
+$('#pwEdit').onclick = () => {
+  const v = prompt('Type your Codec account password to keep it on this phone. Leave it empty to remove it.\n\nThis does not change the password on your PC.');
+  if (v === null) return;
+  if (v) CFG.accPw = v; else delete CFG.accPw;
+  saveCfg(); showPw(false);
+};
+// Set a new account password on the PC. Someone at the PC has to allow it there.
+$('#pwReset').onclick = async () => {
+  if (!ONLINE) return toast('Not connected to your PC');
+  const password = prompt(`New password for the account "${CFG.name}" on your PC (6 characters or more):`);
+  if (password === null) return;
+  if ([...password].length < 6) return toast('Use at least 6 characters');
+  const b = $('#pwReset'), label = b.textContent;
+  b.disabled = true;
+  try {
+    const r = await api('/api/password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
+    const j = await r.json();
+    if (r.status === 404) throw new Error('update Codec on your PC first');
+    if (!j.ok) throw new Error(j.error || 'failed');
+    b.textContent = 'now click “allow” in Codec on your PC…';
+    let state = 'waiting';
+    for (const end = Date.now() + 310000; state === 'waiting' && Date.now() < end;) {
+      await new Promise(f => setTimeout(f, 2000));
+      try { state = (await (await api('/api/password?id=' + j.id)).json()).state || 'failed'; } catch (e) { /* PC briefly unreachable */ }
+    }
+    if (state !== 'done') throw new Error({ denied: 'it was denied on the PC', failed: 'the PC could not save it' }[state] || 'nobody allowed it in time');
+    CFG.accPw = password; saveCfg(); showPw(false);
+    toast('Password changed');
+  } catch (e) { toast('Password not changed: ' + e.message); }
+  finally { b.disabled = false; b.textContent = label; }
+};
 $('#autoDl').onchange = e => { CFG.autoDl = e.target.checked; saveCfg(); };
 $('#refresh').onclick = async () => { $('#menuSheet').classList.add('hide'); await checkOnline(); await loadLibrary(); toast(ONLINE ? 'library refreshed' : 'offline'); };
 $('#clearHist').onclick = () => { if (!confirm('Clear recently played and play counts on this phone?')) return; HIST = []; PLAYS = {}; LSset('codec.hist', HIST); LSset('codec.plays', PLAYS); $('#menuSheet').classList.add('hide'); render(); toast('history cleared'); };
-$('#signout').onclick = () => { if (!confirm('Disconnect from your PC? Downloads stay on this phone.')) return; delete CFG.token; saveCfg(); location.reload(); };
+$('#signout').onclick = () => { if (!confirm('Disconnect from your PC? Downloads stay on this phone.')) return; delete CFG.token; delete CFG.pin; delete CFG.accPw; saveCfg(); location.reload(); };
 
 // ── boot ──
 let polling = false;

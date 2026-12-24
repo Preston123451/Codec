@@ -7,6 +7,11 @@
  *   radio   → 50k+ live stations from radio-browser.info
  */
 
+// Set by the Windows version (src/win.rs): { os, data, music }. Absent on Linux.
+const ENV = window.CODEC_ENV || {};
+const WIN = ENV.os === 'windows';
+const MUSIC_DIR = ENV.music || '~/Music';
+
 // ───────────────────────── helpers ─────────────────────────
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -92,7 +97,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const httpsify = u => (u || '').replace(/^http:\/\//, 'https://');
 
 function post(cmd, extra = {}) {
-  try { window.webkit.messageHandlers.codec.postMessage(JSON.stringify({ cmd, ...extra })); } catch (e) { /* not in app */ }
+  const msg = JSON.stringify({ cmd, ...extra });
+  try { WIN ? window.ipc.postMessage(msg) : window.webkit.messageHandlers.codec.postMessage(msg); } catch (e) { /* not in app */ }
 }
 window.addEventListener('error', e => post('log', { msg: `${e.message} @${e.lineno}` }));
 window.addEventListener('unhandledrejection', e => post('log', { msg: `unhandled: ${e.reason}` }));
@@ -124,8 +130,14 @@ let LIB = { tracks: [], folders: [], loading: true };
 let saveTimer = 0;
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => post('save', { data: JSON.stringify(S, null, 1) }), 300);
+  saveTimer = setTimeout(saveNow, 300);
 }
+function saveNow() {
+  clearTimeout(saveTimer); saveTimer = 0;
+  post('save', { data: JSON.stringify(S, null, 1) });
+}
+// the Windows version calls this as the window closes, so the last change isn't lost
+window.codecFlush = () => { if (saveTimer) saveNow(); post('flushed'); };
 const getPlaylist = id => S.playlists.find(p => p.id === id);
 
 // ───────────────────────── sources ─────────────────────────
@@ -253,6 +265,22 @@ function indexLibrary() {
     LOCAL_INDEX.set(songKey(t.artist, t.title), t);
   }
 }
+// Playlists brought over from Linux name files by their old Linux path. Point
+// those entries at the same song (artist + title) in this PC's library. Entries
+// without a match are left alone, so they relink once the file is added.
+function relinkMoved() {
+  const have = new Set(LIB.tracks.map(t => t.id));
+  let n = 0;
+  const fix = t => {
+    if (t.kind !== 'local' || have.has(t.id)) return t;
+    const m = localFor(t);
+    if (m) n++;
+    return m || t;
+  };
+  for (const p of S.playlists) p.tracks = p.tracks.map(fix);
+  S.recent = S.recent.map(fix);
+  if (n) { save(); if (active?.startsWith('pl:')) renderView(); }
+}
 const localFor = t => LOCAL_INDEX.get(songKey(t.artist, t.title)) || null;
 function playable(t) {
   if (!t) return null;
@@ -272,7 +300,7 @@ function shuffled(a) {
 function playList(tracks, i = 0, ctx = null) {
   const target = playable(tracks[i]);
   tracks = tracks.map(playable).filter(t => t && t.src);
-  if (!tracks.length) return toast(S.fullOnly ? `None of these songs are in your library yet — add the files to ${LIB.folders[0] || '~/Music'} to play them in full` : 'Nothing playable here', true);
+  if (!tracks.length) return toast(S.fullOnly ? `None of these songs are in your library yet — add the files to ${LIB.folders[0] || MUSIC_DIR} to play them in full` : 'Nothing playable here', true);
   i = target ? Math.max(0, tracks.indexOf(target)) : 0;
   P.base = tracks.slice();
   if (S.shuffle) {
@@ -1016,7 +1044,7 @@ function trackTable(tracks, opts = {}) {
     const missing = !res;
     const row = h('tr', {
       class: 'tr' + (P.cur?.id === shown.id ? ' playing' : '') + (missing ? ' na' : ''), dataset: { id: shown.id }, draggable: 'true',
-      title: missing ? `Not in your library — add this song to ${LIB.folders[0] || '~/Music'} to play it in full` : null,
+      title: missing ? `Not in your library — add this song to ${LIB.folders[0] || MUSIC_DIR} to play it in full` : null,
       ondblclick: () => playList(tracks, i),
       onclick: () => { $$('tr.sel', body).forEach(r => r.classList.remove('sel')); row.classList.add('sel'); selected = i; },
       oncontextmenu: e => trackMenu(e, t, { tracks, index: i, playlistId }),
@@ -1122,7 +1150,7 @@ function trackMenu(e, t, { tracks, index, playlistId }) {
     t.kind === 'preview' && t.collectionId ? { label: 'Go to album', icon: 'disc', action: () => openAlbum({ kind: 'it', id: t.collectionId, title: t.album, artist: t.artist, art: t.art }) } : null,
     t.page ? { label: isRadio ? 'Open station website' : 'Open source page', icon: 'ext', action: () => post('openExternal', { url: t.page }) } : null,
     t.shared && t.addedBy ? { header: `added by ${t.addedBy}${t.addedAt ? ' · ' + t.addedAt.slice(0, 10) : ''}` } : null,
-    t.kind === 'local' ? { label: 'Show in folder', icon: 'folder', action: () => post('openFolder', { path: t.path.replace(/\/[^/]*$/, '') }) } : null,
+    t.kind === 'local' ? { label: 'Show in folder', icon: 'folder', action: () => post('openFolder', { path: t.path.replace(WIN ? /[\\/][^\\/]*$/ : /\/[^/]*$/, '') }) } : null,
     playlistId ? { label: 'Remove from playlist', icon: 'trash', action: () => removeFromPlaylist(playlistId, index) } : null,
     'sep',
     ...playlistTargets([t]),
@@ -1426,7 +1454,7 @@ function renderWelcome(el) {
   const line = (...parts) => h('div', null, ...parts);
   cb.append(
     line(h('span', { class: 'kw' }, 'const '), h('span', { class: 'fn' }, 'codec'), ' = {'),
-    line('  library: ', h('span', { class: 'num' }, LIB.loading ? '…' : LIB.tracks.length), ',', h('span', { class: 'cmt' }, `   // ${LIB.folders.join(', ') || '~/Music'}`)),
+    line('  library: ', h('span', { class: 'num' }, LIB.loading ? '…' : LIB.tracks.length), ',', h('span', { class: 'cmt' }, `   // ${LIB.folders.join(', ') || MUSIC_DIR}`)),
     line('  playlists: ', h('span', { class: 'num' }, S.playlists.length), ', stations: ', h('span', { class: 'num' }, S.favStations.length), ','),
     line('  sources: [', ['local', 'preview', 'cc', 'radio'].flatMap((s, i) => [i ? ', ' : '', h('span', { class: 'str' }, `"${s}"`)]), '],'),
     line('  ads: ', h('span', { class: 'kw' }, 'null'), ', price: ', h('span', { class: 'num' }, '0'), ','),
@@ -1698,7 +1726,7 @@ function renderArtist(el, name) {
     const localTitles = new Set(local.map(t => norm(t.title)));
     const songs = ai.songs.filter(t => !localTitles.has(norm(t.title)));
     prevBox.replaceChildren(
-      S.fullOnly ? h('div', { class: 'notice' }, `Full songs by ${name} can't be streamed free & ad-free anywhere legally, so Codec plays the copies you own. Buy/download songs (Bandcamp, iTunes, CDs…) into `, h('span', { class: 'str' }, LIB.folders[0] || '~/Music'), ` — they light up here and in your playlists automatically.`) : '',
+      S.fullOnly ? h('div', { class: 'notice' }, `Full songs by ${name} can't be streamed free & ad-free anywhere legally, so Codec plays the copies you own. Buy/download songs (Bandcamp, iTunes, CDs…) into `, h('span', { class: 'str' }, LIB.folders[0] || MUSIC_DIR), ` — they light up here and in your playlists automatically.`) : '',
       trackTable(songs));
     if (ai.albums.length) {
       albBox.append(h('div', { class: 'h2' }, `// discography (${ai.albums.length})`), h('div', { class: 'grid' }, ai.albums.map(a => card({
@@ -1833,7 +1861,7 @@ function renderSettings(el) {
           st.tailscale
             ? h('div', { style: 'font-size:15px' }, '  ', h('span', { class: 'str', style: 'font-weight:700' }, st.tailscale),
                 h('button', { class: 'iconbtn', title: 'Copy', style: 'display:inline-grid;vertical-align:middle;margin-left:6px', onclick: () => { navigator.clipboard?.writeText(st.tailscale); toast('Copied'); } }, ic('files', 'xs')))
-            : h('div', null, '  ', h('span', { class: 'cmt' }, 'not set up — run: sudo tailscale serve --bg 7790')),
+            : h('div', null, '  ', h('span', { class: 'cmt' }, `not set up — run: ${WIN ? '' : 'sudo '}tailscale serve --bg 7790`)),
           st.tailscale ? h('div', { class: 'cmt', style: 'font-size:12px' }, `  // app: ${st.appUrl} · devices on your tailnet: ${st.peers?.length ? st.peers.join(', ') : 'none yet — sign the phone into the same Tailscale account'}`) : '',
           h('div', { style: 'margin-top:8px' }, h('span', { class: 'cmt' }, '// home Wi-Fi only (browser, e.g. Dad\'s PC):')),
           ...st.urls.map(u => h('div', null, '  ', h('span', { class: 'ty' }, u))),
@@ -1851,7 +1879,7 @@ function renderSettings(el) {
     h('span', { class: 'cmt' }, '  // or right-click a bar · Ctrl+Shift+E')));
   el.append(h('div', { class: 'h2' }, '// "theme"'), h('div', { class: 'codeblock' },
     h('div', null, h('span', { class: 'str' }, '"name"'), ': ', h('span', { class: 'str' }, `"SYNTAX · ${themeName}"`), ','),
-    h('div', null, h('span', { class: 'str' }, '"source"'), ': ', h('span', { class: 'str' }, '"~/.config/heat/palette.css"'), h('span', { class: 'cmt' }, '  // follows heat-mode day/night automatically'))));
+    h('div', null, h('span', { class: 'str' }, '"source"'), ': ', h('span', { class: 'str' }, `"${WIN ? ENV.data + '\\palette.css' : '~/.config/heat/palette.css'}"`), h('span', { class: 'cmt' }, WIN ? '  // optional: your own colors' : '  // follows heat-mode day/night automatically'))));
 
   el.append(h('div', { class: 'h2' }, '// "sources"'), h('div', { class: 'codeblock' },
     ...[
@@ -1861,7 +1889,11 @@ function renderSettings(el) {
       ['radio', 'radio-browser.info — community directory of 50,000+ free live stations'],
     ].map(([k, d]) => h('div', null, h('span', { class: 'badge ' + k }, k), '  ', h('span', { class: 'cmt' }, d)))));
 
-  el.append(h('div', { class: 'h2' }, '// "data"'), h('div', { class: 'codeblock cmt' },
+  if (WIN) el.append(h('div', { class: 'h2' }, '// "data"'), h('div', { class: 'codeblock cmt' },
+    h('div', null, `account "${USER}" → ${ENV.data}\\accounts\\${(USER || '').toLowerCase()}\\playlists.json`),
+    h('div', null, `shared library → ${ENV.data}\\library\\ (add-only)`),
+    h('div', null, `linked folders → ${ENV.data}\\folders.txt`)));
+  else el.append(h('div', { class: 'h2' }, '// "data"'), h('div', { class: 'codeblock cmt' },
     h('div', null, `account "${USER}" → ~/.local/share/codec/accounts/${(USER || '').toLowerCase()}/playlists.json`),
     h('div', null, 'shared library → ~/.local/share/codec/library/ (add-only)'),
     h('div', null, 'linked folders → ~/.config/codec/folders.txt')));
@@ -1870,8 +1902,8 @@ function renderSettings(el) {
     h('span', null, 'signed in as ', h('span', { class: 'str' }, `"${USER}"`)),
     h('button', { class: 'btn', onclick: signOut }, ic('user', 'xs'), 'sign out')));
   el.append(h('div', { class: 'h2' }, '// "about"'), h('div', { class: 'codeblock cmt' },
-    h('div', null, 'Codec 1.0 — no ads, no account, no tracking. Native WebKitGTK + Rust.'),
-    h('div', null, 'Media keys work via MPRIS (playerctl).')));
+    h('div', null, `Codec 1.0 — no ads, no account, no tracking. Native ${WIN ? 'WebView2' : 'WebKitGTK'} + Rust.`),
+    h('div', null, WIN ? 'Media keys work, and songs show in the Windows media controls.' : 'Media keys work via MPRIS (playerctl).')));
 }
 
 // ───────────────────────── data loading ─────────────────────────
@@ -1926,7 +1958,28 @@ setInterval(async () => {
   if (!USER) return;
   try { const ops = await (await fetch('codec://app/phoneops')).json(); if (ops.length) applyPhoneOps(ops); } catch (_) { }
 }, 2500);
-window.codecFoldersChanged = () => { foldersDirty = true; loadLibrary(true); if (active === 'settings') renderView(); toast('Folders updated — restart to play files from new folders'); };
+// A phone asked to reset an account password: only someone at this PC can allow it.
+// Works on the sign-in screen too, since that is where a forgotten password hurts.
+let pwAsk = null;
+window.codecPwReset = r => { if (!r.ok) toast('Password reset: ' + (r.error || 'failed'), true); };
+setInterval(async () => {
+  let r = null;
+  try { r = await getJSON('codec://app/pwreset'); } catch (_) { return; }
+  if (pwAsk && pwAsk.id !== r?.id) { pwAsk.el.remove(); pwAsk = null; }
+  if (!r || pwAsk) return;
+  const answer = ok => { post('pwReset', { id: r.id, ok }); pwAsk?.el.remove(); if (ok) toast(`Password changed for "${r.name}"`); };
+  const el = h('div', { id: 'pwreset', style: 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.6);display:grid;place-items:center' },
+    h('div', { style: 'width:min(420px,92vw);background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:12px' },
+      h('div', { style: 'font-size:17px;font-weight:800' }, 'Reset password?'),
+      h('div', null, 'A phone wants to set a new password for the account ', h('span', { class: 'str' }, `"${r.name}"`), '.'),
+      h('div', { class: 'cmt', style: 'font-size:12px' }, `// from ${r.from} · only allow this if you just asked for it`),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', onclick: () => answer(false) }, 'deny'),
+        h('button', { class: 'btn pri', onclick: () => answer(true) }, 'allow'))));
+  pwAsk = { id: r.id, el };
+  document.body.append(el);
+}, 2500);
+window.codecFoldersChanged = () => { foldersDirty = !WIN; loadLibrary(true); if (active === 'settings') renderView(); toast(WIN ? 'Folders updated' : 'Folders updated — restart to play files from new folders'); };
 
 async function loadLibrary(refresh = false) {
   LIB.loading = true; renderStatus();
@@ -1935,6 +1988,7 @@ async function loadLibrary(refresh = false) {
     const d = await getJSON('codec://app/library' + (refresh ? '?refresh=1' : ''), { timeout: 600000 });
     LIB = { tracks: d.tracks || [], folders: d.folders || [], loading: false };
     indexLibrary();
+    if (WIN) relinkMoved();
     try { libVersion = await (await fetch('codec://app/libversion')).text(); } catch (_) { }
   } catch (e) {
     LIB = { tracks: [], folders: LIB.folders, loading: false };

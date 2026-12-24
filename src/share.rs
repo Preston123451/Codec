@@ -54,6 +54,68 @@ pub static PHONE_OPS: LazyLock<Mutex<Vec<(String, Value)>>> = LazyLock::new(|| M
 /// Serializes reads/writes of playlist files done by the server.
 pub static PL_LOCK: Mutex<()> = Mutex::new(());
 
+// ───────────────────────── password reset from a phone ─────────────────────────
+// Anyone with the household PIN can pick any name, so the PIN alone must not be
+// enough to take over an account: a reset waits until it is allowed on this PC.
+
+const RESET_WAIT: Duration = Duration::from_secs(300);
+
+struct Reset {
+    id: String,
+    key: String,
+    hash: String,
+    from: IpAddr,
+    at: Instant,
+    state: &'static str, // waiting | done | denied | failed
+}
+static RESET: Mutex<Option<Reset>> = Mutex::new(None);
+
+fn request_reset(key: String, pass: &str, from: IpAddr) -> Result<String, String> {
+    let waiting = |r: &Option<Reset>| r.as_ref().is_some_and(|r| r.state == "waiting" && r.at.elapsed() < RESET_WAIT);
+    let busy = || "another reset is waiting for an answer on the PC".to_string();
+    if waiting(&RESET.lock().unwrap()) {
+        return Err(busy());
+    }
+    let hash = crate::hash_password(pass)?;
+    let mut slot = RESET.lock().unwrap();
+    if waiting(&slot) {
+        return Err(busy());
+    }
+    let id = random_hex(16);
+    *slot = Some(Reset { id: id.clone(), key, hash, from, at: Instant::now(), state: "waiting" });
+    Ok(id)
+}
+
+/// The reset the PC should ask about, or null.
+pub fn pending_reset() -> Value {
+    match RESET.lock().unwrap().as_ref() {
+        Some(r) if r.state == "waiting" && r.at.elapsed() < RESET_WAIT => json!({ "id": r.id, "name": r.key, "from": r.from.to_string() }),
+        _ => Value::Null,
+    }
+}
+
+/// Answered on the PC: change the password, or refuse.
+pub fn answer_reset(id: &str, ok: bool) -> Result<(), String> {
+    let mut slot = RESET.lock().unwrap();
+    let r = slot
+        .as_mut()
+        .filter(|r| r.id == id && r.state == "waiting" && r.at.elapsed() < RESET_WAIT)
+        .ok_or("that request has expired")?;
+    let res = if ok { crate::set_password_hash(&r.key, &r.hash) } else { Ok(()) };
+    r.state = if res.is_err() { "failed" } else if ok { "done" } else { "denied" };
+    r.hash.clear();
+    res
+}
+
+fn reset_state(id: &str, key: &str) -> &'static str {
+    match RESET.lock().unwrap().as_ref() {
+        Some(r) if r.id == id && r.key == key => {
+            if r.state == "waiting" && r.at.elapsed() >= RESET_WAIT { "expired" } else { r.state }
+        }
+        _ => "expired",
+    }
+}
+
 // ───────────────────────── config ─────────────────────────
 
 fn config_file() -> PathBuf {
@@ -136,7 +198,9 @@ pub fn start() -> Result<(), String> {
         return Ok(());
     }
     let port = config()["port"].as_u64().unwrap_or(7790) as u16;
-    let server = Arc::new(Server::http(("0.0.0.0", port)).map_err(|e| format!("port {port}: {e}"))?);
+    // tests stay on this PC
+    let host = if std::env::var_os("CODEC_TEST_JS").is_some() { "127.0.0.1" } else { "0.0.0.0" };
+    let server = Arc::new(Server::http((host, port)).map_err(|e| format!("port {port}: {e}"))?);
     let s2 = server.clone();
     std::thread::spawn(move || {
         for req in s2.incoming_requests() {
@@ -180,23 +244,34 @@ fn qr_svg(text: &str) -> String {
         .unwrap_or_default()
 }
 
+fn tailscale() -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut c = std::process::Command::new("tailscale");
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW: no console window flashing up behind Codec
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    }
+    c
+}
+
 /// The PC's Tailscale HTTPS address (https://<machine>.<tailnet>.ts.net), if
 /// Tailscale is running and `tailscale serve` points at Codec's port.
 fn tailscale_url(port: u64) -> Option<String> {
-    let out = std::process::Command::new("tailscale").args(["status", "--json"]).output().ok()?;
+    let out = tailscale().args(["status", "--json"]).output().ok()?;
     let v: Value = serde_json::from_slice(&out.stdout).ok()?;
     let dns = v["Self"]["DNSName"].as_str()?.trim_end_matches('.').to_string();
     if dns.is_empty() {
         return None;
     }
-    let serve = std::process::Command::new("tailscale").args(["serve", "status"]).output().ok()?;
+    let serve = tailscale().args(["serve", "status"]).output().ok()?;
     let txt = String::from_utf8_lossy(&serve.stdout);
     txt.contains(&format!("127.0.0.1:{port}")).then(|| format!("https://{dns}"))
 }
 
 /// Tailnet devices (for showing whether the phone has joined).
 fn tailscale_peers() -> Vec<String> {
-    std::process::Command::new("tailscale")
+    tailscale()
         .args(["status", "--json"])
         .output()
         .ok()
@@ -233,7 +308,8 @@ pub fn status() -> Value {
 }
 
 fn glib_hostname() -> Option<String> {
-    fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    let name = if cfg!(windows) { std::env::var("COMPUTERNAME").ok() } else { fs::read_to_string("/etc/hostname").ok() };
+    name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 // ───────────────────────── request handling ─────────────────────────
@@ -401,6 +477,23 @@ fn handle(mut req: Request) {
 fn api(mut req: Request, method: &Method, path: &str, url: &str, user: &str) {
     match (method, path) {
         (Method::Get, "/api/whoami") => send_json(req, 200, &json!({ "ok": true, "name": user })),
+        (Method::Post, "/api/password") => {
+            let mut body = String::new();
+            let _ = req.as_reader().take(4096).read_to_string(&mut body);
+            let v: Value = serde_json::from_str(&body).unwrap_or_default();
+            let res = match (playlists_target(user).0, req.remote_addr()) {
+                (Some(key), Some(a)) => request_reset(key, v["password"].as_str().unwrap_or(""), a.ip()),
+                _ => Err(format!("no account named \"{user}\" on the PC")),
+            };
+            match res {
+                Ok(id) => send_json(req, 200, &json!({ "ok": true, "id": id })),
+                Err(e) => send_json(req, 400, &json!({ "ok": false, "error": e })),
+            }
+        }
+        (Method::Get, "/api/password") => {
+            let state = reset_state(&query(url, "id").unwrap_or_default(), &user.trim().to_lowercase());
+            send_json(req, 200, &json!({ "ok": true, "state": state }))
+        }
         // cheap change check for the phone: a fingerprint of the current library
         (Method::Get, "/api/version") => {
             use std::hash::{Hash, Hasher};
@@ -643,7 +736,7 @@ fn cached_library() -> String {
     crate::library_json(false)
 }
 
-fn mime_for(p: &Path) -> &'static str {
+pub fn mime_for(p: &Path) -> &'static str {
     match p.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).as_deref() {
         Some("mp3") => "audio/mpeg",
         Some("flac") => "audio/flac",

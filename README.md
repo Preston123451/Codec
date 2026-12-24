@@ -1,6 +1,6 @@
 # Codec
 
-**A free, ad-free music player for Linux, themed like a code editor.**
+**A free, ad-free music player for Linux and Windows, themed like a code editor.**
 No ads, no subscription, and full songs only.
 
 ![Codec](docs/screenshot.png)
@@ -51,6 +51,19 @@ git clone https://github.com/Preston123451/Codec && cd Codec
 
 Or download `codec-player` from [Releases](../../releases). It needs `webkitgtk-6.0` and the GStreamer plugins above.
 
+## Install (Windows 10 / 11)
+
+Needs [Rust](https://rustup.rs) with the Visual Studio C++ Build Tools. The app uses WebView2, which is part of Windows 11.
+
+```powershell
+git clone https://github.com/Preston123451/Codec; cd Codec
+powershell -ExecutionPolicy Bypass -File install.ps1   # → Start menu → Codec
+```
+
+`codec-player.exe` is self-contained, so you can also copy just that file to another PC. ALAC and AIFF files don't play on Windows (WebView2 can't decode them); MP3, AAC, FLAC, OGG, Opus and WAV do.
+
+**Moving from Linux:** close Codec on both PCs, then copy the `accounts` and `library` folders from `~/.local/share/codec/` into `%LOCALAPPDATA%\Codec\`. Sign in with the same username and password. Playlist songs are matched to the copied files by artist and title.
+
 ## Shortcuts
 
 | Key | Action |
@@ -64,6 +77,8 @@ Or download `codec-player` from [Releases](../../releases). It needs `webkitgtk-
 | `M` | mute |
 
 ## Data
+
+On Windows everything is in `%LOCALAPPDATA%\Codec\`. On Linux:
 
 - Accounts and playlists: `~/.local/share/codec/accounts/<user>/`
 - Shared library: `~/.local/share/codec/library/` (add-only)

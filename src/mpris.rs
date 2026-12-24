@@ -170,7 +170,7 @@ fn get(iface: &str, prop: &str) -> glib::Variant {
 fn page(action: &str, value: Value) {
     let view = ST.with_borrow(|s| s.view.clone());
     if let Some(v) = view {
-        crate::js_call(&v, "codecMpris", &json!({ "action": action, "value": value }));
+        crate::linux::js_call(&v, "codecMpris", &json!({ "action": action, "value": value }));
     }
 }
 

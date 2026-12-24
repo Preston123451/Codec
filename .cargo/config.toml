@@ -1,0 +1,3 @@
+# One self-contained .exe: no Visual C++ runtime download needed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
