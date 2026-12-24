@@ -1961,17 +1961,20 @@ setInterval(async () => {
 // A phone asked to reset an account password: only someone at this PC can allow it.
 // Works on the sign-in screen too, since that is where a forgotten password hurts.
 let pwAsk = null;
-window.codecPwReset = r => { if (!r.ok) toast('Password reset: ' + (r.error || 'failed'), true); };
+window.codecPwReset = r => {
+  if (!r.ok) return toast('Password: ' + (r.error || 'failed'), true);
+  if (r.created && !USER) location.reload(); // the sign-in screen now has an account to offer
+};
 setInterval(async () => {
   let r = null;
   try { r = await getJSON('codec://app/pwreset'); } catch (_) { return; }
   if (pwAsk && pwAsk.id !== r?.id) { pwAsk.el.remove(); pwAsk = null; }
   if (!r || pwAsk) return;
-  const answer = ok => { post('pwReset', { id: r.id, ok }); pwAsk?.el.remove(); if (ok) toast(`Password changed for "${r.name}"`); };
+  const answer = ok => { post('pwReset', { id: r.id, ok }); pwAsk?.el.remove(); if (ok) toast(r.create ? `Account "${r.name}" created` : `Password changed for "${r.name}"`); };
   const el = h('div', { id: 'pwreset', style: 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.6);display:grid;place-items:center' },
     h('div', { style: 'width:min(420px,92vw);background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:12px' },
-      h('div', { style: 'font-size:17px;font-weight:800' }, 'Reset password?'),
-      h('div', null, 'A phone wants to set a new password for the account ', h('span', { class: 'str' }, `"${r.name}"`), '.'),
+      h('div', { style: 'font-size:17px;font-weight:800' }, r.create ? 'Add this account?' : 'Reset password?'),
+      h('div', null, r.create ? 'A phone wants to move here and create the account ' : 'A phone wants to set a new password for the account ', h('span', { class: 'str' }, `"${r.name}"`), '.'),
       h('div', { class: 'cmt', style: 'font-size:12px' }, `// from ${r.from} · only allow this if you just asked for it`),
       h('div', { class: 'row' },
         h('button', { class: 'btn', onclick: () => answer(false) }, 'deny'),

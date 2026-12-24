@@ -296,6 +296,7 @@ body.full-open .toast { bottom: auto; top: calc(var(--st) + 64px); }
       <button class="btn" id="pwReset">reset account password</button>
       <button class="btn" id="refresh">↻ refresh library</button>
       <button class="btn" id="clearHist">clear listening history</button>
+      <button class="btn" id="newPc">connect to a new PC (brings everything)</button>
       <button class="btn" id="signout">disconnect (keeps downloads)</button>
       <div class="cmt" style="font-size:12px;line-height:1.6">// install: Safari → Share → Add to Home Screen.<br>// downloads stay on this phone and play with no signal. Removing a download only frees space on the phone — the song stays in the library.<br>// playlists sync with your Codec account on the PC (same name you signed in with here). Likes and history stay on this phone.<br>// tips: long-press any song for more · swipe the mini player left/right to skip · swipe the big player down to close · swipe from the left edge to go back.</div>
       <button class="btn" data-close>close</button>
@@ -321,7 +322,7 @@ const LS = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); retu
 const LSset = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } };
 const audio = $('#audio');
 const CFG = LS('codec.cfg', {});   // { server, token, name, pin, accPw, shuffle, repeat, autoDl }
-const APP_VERSION = '2026-12-24.3';   // bump on every change: shown in settings so you can tell the phone updated
+const APP_VERSION = '2026-12-24.4';   // bump on every change: shown in settings so you can tell the phone updated
 const saveCfg = () => LSset('codec.cfg', CFG);
 
 // ── icons ──
@@ -482,6 +483,11 @@ $('#go').onclick = async () => {
     const r = await fetch(srv + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, pin }) });
     const j = await r.json();
     if (!j.ok || !j.token) throw new Error(j.error || 'failed');
+    const pc = await remotePc(srv, j.token);
+    if (isNewPc(pc)) {
+      if (confirm('This PC doesn\'t have your phone\'s playlists and songs yet.\n\nOK = copy them to this PC first.')) { await moveTo(pc, j, pin); return; }
+      if (!confirm('Connect without copying? The playlists on this phone will be replaced by the ones on that PC.')) throw new Error('not connected. Nothing was changed.');
+    }
     if (CFG.name && CFG.name !== j.name) delete CFG.accPw;   // someone else's account
     Object.assign(CFG, { server: srv, token: j.token, name: j.name, pin }); saveCfg();
     $('#pin').value = '';
@@ -490,6 +496,94 @@ $('#go').onclick = async () => {
     $('#err').textContent = '✗ ' + (e.message === 'Load failed' || e.message === 'Failed to fetch' ? 'can\'t reach your PC. Check: Tailscale is on, signed into the SAME account as the PC (your PC shows up in the Tailscale app), and Codec is open with home sharing on.' : e.message);
   } finally { $('#go').disabled = false; }
 };
+
+// ── moving to a new PC ──
+// A PC only knows its own account and files. Before this phone starts following a
+// different one, everything it holds is copied there; the phone switches over only
+// after the new PC has confirmed the playlists.
+async function remotePc(server, token) {
+  const call = async (path, body) => {
+    const r = await fetch(server + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: 'Bearer ' + token, ...(body && !(body instanceof Blob) ? { 'Content-Type': 'application/json' } : {}) }, body: body && !(body instanceof Blob) ? JSON.stringify(body) : body });
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok) throw new Error(j.error || 'the PC answered with an error (' + r.status + ')');
+    return j;
+  };
+  const [pl, lib] = await Promise.all([call('/api/playlists'), call('/api/library')]);
+  return { server, call, account: pl.account, playlists: pl.playlists, tracks: lib.tracks };
+}
+function isNewPc(pc) {
+  buildIndex(); recomputePls();
+  if (PLS.length) return !pc.playlists.some(p => PLS.some(x => x.id === p.id));
+  const there = new Set(pc.tracks.map(t => t.p));
+  return DL.size > 0 && ![...DL.keys()].some(p => there.has(p));
+}
+async function waitAllowed(call, id, say) {
+  say('now click “allow” in Codec on your PC…');
+  let state = 'waiting';
+  for (const end = Date.now() + 310000; state === 'waiting' && Date.now() < end;) {
+    await new Promise(f => setTimeout(f, 2000));
+    try { state = (await call('/api/password?id=' + id)).state || 'failed'; } catch (e) { /* PC briefly unreachable */ }
+  }
+  if (state !== 'done') throw new Error({ denied: 'it was denied on the PC', failed: 'the PC could not save it' }[state] || 'nobody allowed it in time');
+}
+const sameSong = (a, b) => a.title === b.title && a.artist === b.artist && Math.abs((a.duration || 0) - (b.duration || 0)) < 2;
+async function moveTo(pc, login, pin) {
+  const say = s => { $('#err').textContent = s; };
+  let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch (e) { }
+  try {
+    let password = CFG.accPw;
+    if (!pc.account) {
+      if (!password || [...password].length < 6) password = prompt(`Password for your account "${login.name}" on this PC (6 characters or more):`) || '';
+      if ([...password].length < 6) throw new Error('a password of at least 6 characters is needed. Nothing was changed.');
+      await waitAllowed(pc.call, (await pc.call('/api/password', { password, create: true })).id, say);
+    }
+    // songs: the PC skips ones it already has, so an interrupted move can simply be repeated
+    const mine = [...DL.values()];
+    for (const [i, m] of mine.entries()) {
+      say(`copying song ${i + 1} of ${mine.length}: ${m.title}`);
+      const rec = await getSong(m.p);
+      if (rec?.blob) await pc.call('/api/upload?name=' + encodeURIComponent(m.p.split(/[\\/]/).pop()), rec.blob);
+    }
+    say('copying playlists…');
+    const lib = (await pc.call('/api/library')).tracks, moved = new Map();
+    const byKey = new Map(lib.map(t => [songKey(t.artist, t.title), t]));
+    for (const t of [...mine, ...ALL]) if (!moved.has(t.p)) { const n = lib.find(x => sameSong(x, t)) || byKey.get(songKey(t.artist, t.title)); if (n) moved.set(t.p, n); }
+    const missing = mine.filter(m => !moved.has(m.p));
+    if (missing.length) throw new Error(`"${missing[0].title}" did not arrive on the PC. Nothing was changed on this phone, try again.`);
+    const want = PLS.map(pl => ({ pl, items: pl.tracks.map(it => {
+      const t = plItemTrack(it), n = t && moved.get(t.p);
+      if (n) return { path: n.p };
+      return { id: it.id, kind: it.kind || 'local', title: it.title || t?.title || it.id, artist: it.artist || t?.artist || '', album: it.album || t?.album || '', duration: it.duration || t?.duration || 0 };
+    }) }));
+    for (const { pl, items } of want) {
+      await pc.call('/api/playlists/ops', { ops: [{ op: 'create', id: pl.id, name: pl.name, created: pl.created || Date.now() }] });
+      for (let i = 0; i < items.length; i += 200) await pc.call('/api/playlists/ops', { ops: [{ op: 'add', id: pl.id, items: items.slice(i, i + 200) }] });
+    }
+    const got = (await pc.call('/api/playlists')).playlists;
+    for (const { pl, items } of want) {
+      const have = new Set(got.find(p => p.id === pl.id)?.tracks.map(t => t.id));
+      if (!got.some(p => p.id === pl.id) || items.some(i => !have.has(i.path ? 'local:' + i.path : i.id))) throw new Error(`the playlist "${pl.name}" did not arrive completely. Nothing was changed on this phone, try again.`);
+    }
+    // everything is on the PC: keep a copy of the old state, then follow the new PC
+    say('finishing…');
+    LSset('codec.backup', { at: Date.now(), server: CFG.server, playlists: PLS, likes: LIKES, plays: PLAYS });
+    const to = p => moved.get(p)?.p || p;
+    LIKES = [...new Set(LIKES.map(to))]; HIST = [...new Set(HIST.map(to))];
+    PLAYS = Object.entries(PLAYS).reduce((o, [p, n]) => { o[to(p)] = (o[to(p)] || 0) + n; return o; }, {});
+    LSset('codec.likes', LIKES); LSset('codec.hist', HIST); LSset('codec.plays', PLAYS);
+    OPS = []; LSset('codec.plops', OPS); SRV = got; LSset('codec.srvpls', SRV);
+    localStorage.removeItem('codec.session');
+    await kvSet('library', lib); await kvSet('known', lib.map(t => t.p));
+    Object.assign(CFG, { server: pc.server, token: login.token, name: login.name, pin }); if (password) CFG.accPw = password; saveCfg();
+    for (const m of mine) {
+      const n = moved.get(m.p); if (n.p === m.p) continue;
+      const rec = await getSong(m.p); if (!rec) continue;
+      await putSong({ ...rec, ...n }); await delSong(m.p);
+    }
+    location.href = location.pathname;
+  } finally { lock?.release?.().catch(() => { }); }
+}
+$('#newPc').onclick = () => { $('#menuSheet').classList.add('hide'); showSetup(); $('#srv').value = ''; $('#srv').focus(); };
 
 // ── covers: loaded only when they scroll into view ──
 async function coverSrc(t) {
@@ -1387,13 +1481,8 @@ $('#pwReset').onclick = async () => {
     const j = await r.json();
     if (r.status === 404) throw new Error('update Codec on your PC first');
     if (!j.ok) throw new Error(j.error || 'failed');
-    b.textContent = 'now click “allow” in Codec on your PC…';
-    let state = 'waiting';
-    for (const end = Date.now() + 310000; state === 'waiting' && Date.now() < end;) {
-      await new Promise(f => setTimeout(f, 2000));
-      try { state = (await (await api('/api/password?id=' + j.id)).json()).state || 'failed'; } catch (e) { /* PC briefly unreachable */ }
-    }
-    if (state !== 'done') throw new Error({ denied: 'it was denied on the PC', failed: 'the PC could not save it' }[state] || 'nobody allowed it in time');
+    await waitAllowed(async p => (await api(p)).json(), j.id, s => { b.textContent = s; });
+
     CFG.accPw = password; saveCfg(); showPw(false);
     toast('Password changed');
   } catch (e) { toast('Password not changed: ' + e.message); }
@@ -1443,6 +1532,8 @@ async function start() {
     }).catch(() => { });
   }
   await openDB();
+  DL = new Map((await listDownloadedMeta()).map(m => [m.p, m]));
+  LIB = (await kvGet('library')) || [];
   if (!CFG.token) {
     // offline with downloads but disconnected: still allow playing downloads
     const d = await listDownloadedMeta();

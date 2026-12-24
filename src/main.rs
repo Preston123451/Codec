@@ -110,6 +110,11 @@ fn set_password_hash(key: &str, hash: &str) -> Result<(), String> {
 }
 
 fn sign_up(user: &str, pass: &str) -> Result<String, String> {
+    create_account(user, &hash_password(pass)?)
+}
+
+/// Create an account from an already hashed password. Never replaces one.
+fn create_account(user: &str, hash: &str) -> Result<String, String> {
     let user = user.trim();
     if !valid_username(user) {
         return Err("username: 2–32 letters, numbers, _ . -".into());
@@ -119,7 +124,6 @@ fn sign_up(user: &str, pass: &str) -> Result<String, String> {
     if dir.join("account.json").exists() {
         return Err("that username is taken".into());
     }
-    let hash = hash_password(pass)?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let created = platform::now_iso();
     let acc = json!({ "username": user, "hash": hash, "created": created });
@@ -593,7 +597,7 @@ fn handle_common(v: &Value, call: &dyn Fn(&str, &Value)) -> bool {
         // the person at this PC allowed or refused a password reset from a phone
         "pwReset" => {
             let r = share::answer_reset(v["id"].as_str().unwrap_or(""), v["ok"].as_bool().unwrap_or(false));
-            call("codecPwReset", &json!({ "ok": r.is_ok(), "error": r.err() }));
+            call("codecPwReset", &json!({ "ok": r.is_ok(), "created": r == Ok(true), "error": r.err() }));
         }
         "shareNewPin" => {
             share::new_pin();

@@ -63,6 +63,8 @@ const RESET_WAIT: Duration = Duration::from_secs(300);
 struct Reset {
     id: String,
     key: String,
+    /// Set when there is no such account yet: allowing it creates one with this name.
+    create: Option<String>,
     hash: String,
     from: IpAddr,
     at: Instant,
@@ -70,7 +72,7 @@ struct Reset {
 }
 static RESET: Mutex<Option<Reset>> = Mutex::new(None);
 
-fn request_reset(key: String, pass: &str, from: IpAddr) -> Result<String, String> {
+fn request_reset(key: String, create: Option<String>, pass: &str, from: IpAddr) -> Result<String, String> {
     let waiting = |r: &Option<Reset>| r.as_ref().is_some_and(|r| r.state == "waiting" && r.at.elapsed() < RESET_WAIT);
     let busy = || "another reset is waiting for an answer on the PC".to_string();
     if waiting(&RESET.lock().unwrap()) {
@@ -82,26 +84,31 @@ fn request_reset(key: String, pass: &str, from: IpAddr) -> Result<String, String
         return Err(busy());
     }
     let id = random_hex(16);
-    *slot = Some(Reset { id: id.clone(), key, hash, from, at: Instant::now(), state: "waiting" });
+    *slot = Some(Reset { id: id.clone(), key, create, hash, from, at: Instant::now(), state: "waiting" });
     Ok(id)
 }
 
 /// The reset the PC should ask about, or null.
 pub fn pending_reset() -> Value {
     match RESET.lock().unwrap().as_ref() {
-        Some(r) if r.state == "waiting" && r.at.elapsed() < RESET_WAIT => json!({ "id": r.id, "name": r.key, "from": r.from.to_string() }),
+        Some(r) if r.state == "waiting" && r.at.elapsed() < RESET_WAIT => json!({ "id": r.id, "name": r.create.as_ref().unwrap_or(&r.key), "create": r.create.is_some(), "from": r.from.to_string() }),
         _ => Value::Null,
     }
 }
 
-/// Answered on the PC: change the password, or refuse.
-pub fn answer_reset(id: &str, ok: bool) -> Result<(), String> {
+/// Answered on the PC: change the password (or create the account), or refuse.
+/// Returns whether an account was created.
+pub fn answer_reset(id: &str, ok: bool) -> Result<bool, String> {
     let mut slot = RESET.lock().unwrap();
     let r = slot
         .as_mut()
         .filter(|r| r.id == id && r.state == "waiting" && r.at.elapsed() < RESET_WAIT)
         .ok_or("that request has expired")?;
-    let res = if ok { crate::set_password_hash(&r.key, &r.hash) } else { Ok(()) };
+    let res = match &r.create {
+        _ if !ok => Ok(false),
+        Some(name) => crate::create_account(name, &r.hash).map(|_| true),
+        None => crate::set_password_hash(&r.key, &r.hash).map(|_| false),
+    };
     r.state = if res.is_err() { "failed" } else if ok { "done" } else { "denied" };
     r.hash.clear();
     res
@@ -482,7 +489,16 @@ fn api(mut req: Request, method: &Method, path: &str, url: &str, user: &str) {
             let _ = req.as_reader().take(4096).read_to_string(&mut body);
             let v: Value = serde_json::from_str(&body).unwrap_or_default();
             let res = match (playlists_target(user).0, req.remote_addr()) {
-                (Some(key), Some(a)) => request_reset(key, v["password"].as_str().unwrap_or(""), a.ip()),
+                (Some(key), Some(a)) => request_reset(key, None, v["password"].as_str().unwrap_or(""), a.ip()),
+                // moving to this PC: the phone brings its account along
+                (None, Some(a)) if v["create"] == true => {
+                    let name = user.trim();
+                    if crate::valid_username(name) {
+                        request_reset(name.to_lowercase(), Some(name.to_string()), v["password"].as_str().unwrap_or(""), a.ip())
+                    } else {
+                        Err("the name can only have letters, numbers and _ . - (2 to 32, no spaces)".into())
+                    }
+                }
                 _ => Err(format!("no account named \"{user}\" on the PC")),
             };
             match res {
@@ -711,12 +727,17 @@ fn clean_ops(raw: &[Value], lib: &Value) -> Vec<Value> {
             "rename" if !name.is_empty() => out.push(json!({ "op": "rename", "id": id, "name": name })),
             "delete" => out.push(json!({ "op": "delete", "id": id })),
             "add" => {
-                let tracks: Vec<Value> = o["paths"]
+                let mut tracks: Vec<Value> = o["paths"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(|p| p.as_str().and_then(|p| by_path.get(p)).map(|t| (*t).clone()))
                     .collect();
+                // a phone moving here also sends songs that aren't files on this PC
+                tracks.extend(o["items"].as_array().into_iter().flatten().filter_map(|i| match i["path"].as_str() {
+                    Some(p) => by_path.get(p).map(|t| (*t).clone()),
+                    None => catalog_item(i),
+                }));
                 if !tracks.is_empty() {
                     out.push(json!({ "op": "add", "id": id, "tracks": tracks }));
                 }
@@ -730,6 +751,35 @@ fn clean_ops(raw: &[Value], lib: &Value) -> Vec<Value> {
         }
     }
     out
+}
+
+/// A playlist entry without a file here, rebuilt from the few fields phones keep.
+fn catalog_item(i: &Value) -> Option<Value> {
+    let text = |k: &str, max: usize| i[k].as_str().unwrap_or("").chars().take(max).collect::<String>();
+    let (id, kind) = (text("id", 4096), text("kind", 16));
+    let title = text("title", 300);
+    if id.is_empty() || title.is_empty() || !["local", "preview", "cc", "radio"].contains(&kind.as_str()) {
+        return None;
+    }
+    let mut t = json!({
+        "id": id, "kind": kind, "title": title, "artist": text("artist", 300), "album": text("album", 300),
+        "duration": i["duration"].as_f64().unwrap_or(0.0), "art": "", "src": "",
+    });
+    if kind == "local" {
+        t["path"] = json!(id.strip_prefix("local:").unwrap_or(""));
+    }
+    // Internet Archive ids say where the song is: ia:<item>/<file>
+    if let Some((item, file)) = id.strip_prefix("ia:").and_then(|x| x.split_once('/')).filter(|_| kind == "cc") {
+        let enc = |s: &str| {
+            s.bytes()
+                .map(|b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+                .collect::<String>()
+        };
+        t["src"] = json!(format!("https://archive.org/download/{}/{}", enc(item), enc(file)));
+        t["art"] = json!(format!("https://archive.org/services/img/{}", enc(item)));
+        t["page"] = json!(format!("https://archive.org/details/{}", enc(item)));
+    }
+    Some(t)
 }
 
 fn cached_library() -> String {
