@@ -1902,7 +1902,7 @@ function renderSettings(el) {
     h('span', null, 'signed in as ', h('span', { class: 'str' }, `"${USER}"`)),
     h('button', { class: 'btn', onclick: signOut }, ic('user', 'xs'), 'sign out')));
   el.append(h('div', { class: 'h2' }, '// "about"'), h('div', { class: 'codeblock cmt' },
-    h('div', null, `Codec 1.0 — no ads, no account, no tracking. Native ${WIN ? 'WebView2' : 'WebKitGTK'} + Rust.`),
+    h('div', null, `Codec 1.1 — no ads, no account, no tracking. Native ${WIN ? 'WebView2' : 'WebKitGTK'} + Rust.`),
     h('div', null, WIN ? 'Media keys work, and songs show in the Windows media controls.' : 'Media keys work via MPRIS (playerctl).')));
 }
 

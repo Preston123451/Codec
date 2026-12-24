@@ -53,7 +53,9 @@ Or download `codec-player` from [Releases](../../releases). It needs `webkitgtk-
 
 ## Install (Windows 10 / 11)
 
-Needs [Rust](https://rustup.rs) with the Visual Studio C++ Build Tools. The app uses WebView2, which is part of Windows 11.
+**Download:** get `codec-player-1.1.0-windows-x86_64.exe` from [Releases](../../releases) and run it. It isn't code-signed, so Windows may show a SmartScreen warning.
+
+**Or build it yourself.** Needs [Rust](https://rustup.rs) with the Visual Studio C++ Build Tools. The app uses WebView2, which is part of Windows 11.
 
 ```powershell
 git clone https://github.com/Preston123451/Codec; cd Codec
